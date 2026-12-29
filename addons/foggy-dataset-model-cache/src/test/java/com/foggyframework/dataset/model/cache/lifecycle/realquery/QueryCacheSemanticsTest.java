@@ -1,0 +1,190 @@
+package com.foggyframework.dataset.model.cache.lifecycle.realquery;
+
+import com.foggyframework.dataset.client.domain.PagingRequest;
+import com.foggyframework.dataset.model.cache.provider.CaffeineQueryCacheProvider;
+import com.foggyframework.dataset.model.cache.provider.RedisQueryCacheProvider;
+import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
+import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
+import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
+import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
+import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
+import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
+import com.foggyframework.dataset.model.semantic.domain.SemanticQueryResponse;
+import com.foggyframework.dataset.model.semantic.domain.SemanticRequestContext;
+import com.foggyframework.dataset.model.semantic.service.SemanticQueryServiceV3;
+import com.foggyframework.dataset.model.service.AdvancedQueryFacade;
+import com.foggyframework.dataset.model.spi.QueryCacheProvider;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Same production query paths for the default in-process backend and the Redis integration lane. */
+@SpringBootTest(classes = {
+        QueryCacheLifecycleRealQueryIT.CacheRealQueryApplication.class,
+        QueryCacheLifecycleRealQueryIT.CacheRealQueryConfiguration.class
+}, webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+        "spring.datasource.url=jdbc:sqlite:file:cache-semantics?mode=memory&cache=shared",
+        "spring.datasource.driver-class-name=org.sqlite.JDBC",
+        "spring.sql.init.mode=never",
+        "foggy.query-cache.enabled=true",
+        "foggy.query-cache.caffeine.record-stats=true"
+})
+class QueryCacheSemanticsTest {
+    private static final String MODEL = "CacheStockQuery";
+    private static final String PROVIDER = System.getProperty("v933.cache.provider", "caffeine");
+
+    @Autowired AdvancedQueryFacade facade;
+    @Autowired SemanticQueryServiceV3 service;
+    @Autowired QueryCacheProvider provider;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry properties) {
+        String prefix = "cache-semantics:" + UUID.randomUUID() + ":";
+        properties.add("foggy.query-cache.key-prefix", () -> prefix);
+        properties.add("foggy.query-cache.type", () -> PROVIDER);
+        if ("redis".equals(PROVIDER)) {
+            properties.add("spring.data.redis.host", () -> System.getProperty("v933.redis.host", "127.0.0.1"));
+            properties.add("spring.data.redis.port", () -> Integer.getInteger("v933.redis.port"));
+        }
+    }
+
+    @BeforeEach void isolate() {
+        if ("redis".equals(PROVIDER)) assertInstanceOf(RedisQueryCacheProvider.class, provider);
+        else assertInstanceOf(CaffeineQueryCacheProvider.class, provider);
+        provider.evict(MODEL);
+    }
+
+    private DbQueryRequestDef request(String... fields) {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel(MODEL);
+        request.setColumns(new ArrayList<>(List.of(fields)));
+        request.setReturnTotal(true);
+        return request;
+    }
+
+    private ModelResultContext run(DbQueryRequestDef request, int start, int limit, boolean l1, boolean l2) {
+        var paging = new PagingRequest<DbQueryRequestDef>();
+        paging.setParam(request);
+        paging.setStart(start);
+        paging.setPageSize(limit);
+        var ctx = new ModelResultContext(paging, null);
+        ctx.setSecurityContext(ModelResultContext.SecurityContext.fromAuthorization("Bearer cache-test"));
+        ctx.setCacheConfig(ModelResultContext.QueryCacheConfig.builder()
+                .l1Enabled(l1).l2Enabled(l2).preAggEnabled(false).build());
+        facade.queryModelResult(ctx);
+        assertNotNull(ctx.getPagingResult());
+        return ctx;
+    }
+
+    private void checkL1Change(DbQueryRequestDef first, int firstStart, Supplier<DbQueryRequestDef> second,
+                               int start, int limit, int expectedRows) {
+        run(first, firstStart, limit, true, false);
+        var warm = run(second.get(), start, limit, true, false);
+        var cold = run(second.get(), start, limit, false, false);
+        assertEquals(expectedRows, cold.getPagingResult().getItems().size());
+        assertEquals(cold.getPagingResult().getItems(), warm.getPagingResult().getItems());
+        assertFalse(warm.getCacheConfig().isL1CacheHit());
+        assertTrue(run(second.get(), start, limit, true, false).getCacheConfig().isL1CacheHit());
+    }
+
+    @ParameterizedTest @ValueSource(ints = {1, 3})
+    void l1DistinguishesAlignedAndUnalignedOffsets(int start) {
+        checkL1Change(request("id"), 0, () -> request("id"), start, 3, Math.min(3, 4 - start));
+    }
+
+    @Test void distinctChangesTheResult() {
+        checkL1Change(request("warehouse"), 0, () -> {
+            var r = request("warehouse");
+            r.setDistinct(true);
+            return r;
+        }, 0, 10, 2);
+    }
+
+    private DbQueryRequestDef grouped(boolean filter) {
+        var r = request("warehouse", "pieces");
+        var group = new GroupRequestDef();
+        group.setField("warehouse");
+        r.setGroupBy(List.of(group));
+        if (filter) r.setHaving(List.of(new SliceRequestDef("pieces", ">", 1)));
+        return r;
+    }
+
+    @Test void havingChangesTheResult() {
+        checkL1Change(grouped(false), 0, () -> grouped(true), 0, 10, 1);
+    }
+
+    private DbQueryRequestDef sorted(boolean first) {
+        var r = request("id", "weight");
+        var order = new OrderRequestDef();
+        order.setField("weight");
+        order.setDir("asc");
+        order.setNullFirst(first);
+        order.setNullLast(!first);
+        r.setOrderBy(List.of(order));
+        return r;
+    }
+
+    @Test void nullOrderingChangesTheFirstPage() {
+        checkL1Change(sorted(true), 0, () -> sorted(false), 0, 1, 1);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void totalFlagChangesBothCacheLayers(boolean l1) {
+        var first = request("id", "pieces");
+        first.setReturnTotal(false);
+        run(first, 0, 2, l1, !l1);
+        var second = run(request("id", "pieces"), 0, 2, l1, !l1);
+        assertEquals(4L, second.getPagingResult().getTotal());
+        assertEquals(3, ((Number) ((Map<?, ?>) second.getPagingResult().getTotalData()).get("pieces")).intValue());
+        var hit = run(request("id", "pieces"), 0, 2, l1, !l1);
+        assertTrue(l1 ? hit.getCacheConfig().isL1CacheHit() : hit.getCacheConfig().isL2CacheHit());
+        assertEquals(4L, hit.getPagingResult().getTotal());
+    }
+
+    private SemanticQueryResponse semantic(boolean total) {
+        var request = new SemanticQueryRequest();
+        request.setColumns(new ArrayList<>(List.of("id", "pieces")));
+        request.setLimit(2);
+        request.setReturnTotal(total);
+        return service.queryModel(MODEL, request, "execute", SemanticRequestContext.empty());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void semanticTotalsAreIndependentOfRequestOrder(boolean total) {
+        semantic(!total);
+        var result = semantic(total);
+        long hits = ((Number) provider.getStats().get("l2Hits")).longValue();
+        var cached = semantic(total);
+        assertEquals(hits + 1, ((Number) provider.getStats().get("l2Hits")).longValue());
+        provider.evict(MODEL);
+        var cold = semantic(total);
+        assertEquals(total ? 4L : 0L, cold.getTotal());
+        assertEquals(cold.getTotal(), result.getTotal());
+        assertEquals(cold.getTotalData(), result.getTotalData());
+        assertEquals(cold.getTotal(), cached.getTotal());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void readsAndWritesUseTheSameL1Identity(boolean filtered) {
+        for (int i = 0; i < 3; i++) {
+            var r = request("warehouse", "pieces");
+            if (filtered) r.setSlice(List.of(new SliceRequestDef("id", ">", 1)));
+            var ctx = run(r, 0, 10, true, false);
+            assertEquals(filtered ? 3 : 4, ctx.getPagingResult().getItems().size());
+            assertEquals(i > 0, ctx.getCacheConfig().isL1CacheHit());
+        }
+    }
+}

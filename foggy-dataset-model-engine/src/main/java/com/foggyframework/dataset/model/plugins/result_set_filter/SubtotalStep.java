@@ -191,8 +191,8 @@ public class SubtotalStep implements DataSetResultStep {
             Object value = totals != null && totals.containsKey(field) ? totals.get(field)
                     : switch (agg) {
                         case "SUM", "COUNT" -> sumValues(rows, field);
-                        case "MIN" -> minValue(rows, field);
-                        case "MAX", "PK" -> maxValue(rows, field);
+                        case "MIN" -> extremum(rows, field, false);
+                        case "MAX", "PK" -> extremum(rows, field, true);
                         case "AVG" -> rows.size() == 1 ? rows.get(0).get(field)
                                 : averages == null ? null : averages.average(rows, field);
                         // DISTINCT counts and composite formulas are not additive.
@@ -216,32 +216,28 @@ public class SubtotalStep implements DataSetResultStep {
         return hasValue ? formatNumber(sum) : null;
     }
 
-    private Object minValue(List<Map<String, Object>> rows, String field) {
-        BigDecimal min = null;
-        for (Map<String, Object> row : rows) {
-            Number val = toNumber(row.get(field));
-            if (val != null) {
-                BigDecimal bd = toBigDecimal(val);
-                if (min == null || bd.compareTo(min) < 0) {
-                    min = bd;
-                }
+    /** Page-only fallback. Database-provided totals always win, including explicit nulls. */
+    @SuppressWarnings("unchecked")
+    private Object extremum(List<Map<String, Object>> rows, String field, boolean maximum) {
+        Object best = null;
+        for (var row : rows) {
+            Object value = row.get(field);
+            if (value == null) continue;
+            if (best == null) {
+                best = value;
+                continue;
             }
-        }
-        return min != null ? formatNumber(min) : null;
-    }
-
-    private Object maxValue(List<Map<String, Object>> rows, String field) {
-        BigDecimal max = null;
-        for (Map<String, Object> row : rows) {
-            Number val = toNumber(row.get(field));
-            if (val != null) {
-                BigDecimal bd = toBigDecimal(val);
-                if (max == null || bd.compareTo(max) > 0) {
-                    max = bd;
-                }
+            int comparison;
+            if (value instanceof Number n && best instanceof Number b) {
+                comparison = toBigDecimal(n).compareTo(toBigDecimal(b));
+            } else if (value instanceof Comparable<?> comparable && value.getClass() == best.getClass()) {
+                comparison = ((Comparable<Object>) comparable).compareTo(best);
+            } else {
+                return null;
             }
+            if (maximum ? comparison > 0 : comparison < 0) best = value;
         }
-        return max != null ? formatNumber(max) : null;
+        return best instanceof Number n ? formatNumber(toBigDecimal(n)) : best;
     }
 
     private Number toNumber(Object val) {

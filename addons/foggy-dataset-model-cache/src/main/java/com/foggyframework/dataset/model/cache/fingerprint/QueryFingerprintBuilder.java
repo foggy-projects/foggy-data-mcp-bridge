@@ -33,8 +33,8 @@ public class QueryFingerprintBuilder {
     /**
      * 从 ModelResultContext 构建指纹
      * <p>
-     * 优先使用 JdbcQuery（包含完整权限条件），
-     * 如果 JdbcQuery 尚未构建，则从 request 提取。
+     * 查询前后使用相同的请求条件。预先绑定的 JDBC 条件也参与键计算，
+     * 执行阶段生成的 JDBC 条件仍须进行可缓存性校验。
      * </p>
      *
      * @param context 查询上下文
@@ -46,8 +46,13 @@ public class QueryFingerprintBuilder {
 
         QueryFingerprint.QueryFingerprintBuilder builder = QueryFingerprint.builder()
                 .modelName(request.getQueryModel())
+                .distinct(request.isDistinct())
+                .returnTotal(request.isReturnTotal())
+                .excludedColumns(request.getExColumns())
+                .start(context.getRequest().getStart())
                 .pageNo(context.getRequest().getPage())
-                .pageSize(context.getRequest().getPageSize());
+                .pageSize(context.getRequest().getLimit() != null
+                        ? context.getRequest().getLimit() : context.getRequest().getPageSize());
 
         if (context.getAuthorizationSignature() != null
                 && context.getAuthorizationSignature().isUsableAt(java.time.Instant.now())) {
@@ -75,22 +80,24 @@ public class QueryFingerprintBuilder {
             builder.calculatedFieldCount(context.getCalculatedColumns().size());
         }
 
-        // 提取条件签名
+        ConditionExtractResult result = extractConditionsFromRequest(request);
         if (jdbcQuery != null) {
-            // 优先从 JdbcQuery 提取（包含权限条件）
-            ConditionExtractResult result = extractConditionsFromJdbcQuery(jdbcQuery);
-            builder.conditionSignatures(result.signatures);
-            builder.hasRawSql(result.hasRawSql);
-            builder.hasNonDeterministic(result.hasNonDeterministic);
-            builder.hasUnsupportedValue(result.hasUnsupportedValue);
-        } else {
-            // 回退：从 request 提取
-            ConditionExtractResult result = extractConditionsFromRequest(request);
-            builder.conditionSignatures(result.signatures);
-            builder.hasRawSql(result.hasRawSql);
-            builder.hasNonDeterministic(result.hasNonDeterministic);
-            builder.hasUnsupportedValue(result.hasUnsupportedValue);
+            ConditionExtractResult jdbc = extractConditionsFromJdbcQuery(jdbcQuery);
+            // A generated WHERE/HAVING is a second representation of the request. It is
+            // unavailable at L1 lookup. Keep the authorization signature and all JDBC vetoes.
+            var executed = context.getQueryResult();
+            if (executed == null || executed.getQueryEngine() == null
+                    || executed.getQueryEngine().getJdbcQuery() != jdbcQuery) {
+                result.signatures.addAll(jdbc.signatures);
+            }
+            result.hasRawSql |= jdbc.hasRawSql;
+            result.hasNonDeterministic |= jdbc.hasNonDeterministic;
+            result.hasUnsupportedValue |= jdbc.hasUnsupportedValue;
         }
+        builder.conditionSignatures(result.signatures)
+                .hasRawSql(result.hasRawSql)
+                .hasNonDeterministic(result.hasNonDeterministic)
+                .hasUnsupportedValue(result.hasUnsupportedValue);
 
         return builder.build();
     }
@@ -142,7 +149,8 @@ public class QueryFingerprintBuilder {
         }
 
         return request.getOrderBy().stream()
-                .map(o -> o.getField() + ":" + (o.getDir() != null ? o.getDir() : "asc"))
+                .map(o -> o.getField() + ":" + (o.getDir() != null ? o.getDir() : "asc")
+                        + (o.isNullFirst() ? ":nullFirst" : "") + (o.isNullLast() ? ":nullLast" : ""))
                 .collect(Collectors.toList()); // 保持原顺序，不排序
     }
 
@@ -253,17 +261,19 @@ public class QueryFingerprintBuilder {
     private ConditionExtractResult extractConditionsFromRequest(DbQueryRequestDef request) {
         ConditionExtractResult result = new ConditionExtractResult();
 
-        if (request.getSlice() != null) {
-            for (SliceRequestDef slice : request.getSlice()) {
-                result.signatures.add(canonicalizeSlice(slice, result));
-            }
-        }
-
-        // Top-level slices are implicitly combined with AND, so only this
-        // level is safely commutative. Nested group boundaries remain inside
-        // each recursively computed subtree signature.
-        Collections.sort(result.signatures);
+        addConditions("where", request.getSlice(), result);
+        addConditions("having", request.getHaving(), result);
+        addConditions("post", request.getPostSlice(), result);
         return result;
+    }
+
+    private void addConditions(String stage, List<SliceRequestDef> conditions, ConditionExtractResult result) {
+        if (conditions == null || conditions.isEmpty()) return;
+        // Only the top-level AND within one stage is commutative. Keep nested trees intact.
+        List<String> signatures = new ArrayList<>(conditions.size());
+        for (var condition : conditions) signatures.add(canonicalizeSlice(condition, result));
+        Collections.sort(signatures);
+        result.signatures.add(nodeSignature(stage, encodeSignatures(signatures)));
     }
 
     /**

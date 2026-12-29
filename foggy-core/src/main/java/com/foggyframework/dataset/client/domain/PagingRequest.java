@@ -49,31 +49,11 @@ public class PagingRequest<T> {
     }
 
     public Integer getPage() {
-        if (page == null) {
-            if (start == null) {
-                return 1;
-            } else {
-                return getPageByStart(start);
-            }
-
-        }
-        return page;
+        if (start == null) return page == null ? 1 : page;
+        int size = limit != null ? limit : getPageSize();
+        if (size <= 0 || start <= 0) return 1;
+        return (int) Math.min(Integer.MAX_VALUE, 1L + start / size);
     }
-
-    public static void main(String[] args) {
-        System.out.println(Math.ceil(1 / new Double(10)) + 1);
-    }
-
-    private Integer getPageByStart(int start) {
-        Double pn = Math.ceil(1 / new Double(getPageSize())) + 1;
-        return pn.intValue();
-    }
-
-    private Integer getStartByPage(int page) {
-        int start = (page - 1) * getLimit();
-        return start;
-    }
-
 
     public void setPage(Integer page) {
         this.page = page;

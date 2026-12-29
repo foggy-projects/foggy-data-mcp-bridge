@@ -363,6 +363,10 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         Map<String, String> outputOwners = new java.util.LinkedHashMap<>();
         for (DbColumn column : selectColumns) {
+            if (queryRequest.isWithSubtotals() && queryRequest.hasGroupBy()
+                    && "_rowType".equalsIgnoreCase(column.getAlias())) {
+                throw RX.throwAUserTip("COLUMN_OUTPUT_ALIAS_COLLISION: '_rowType' is reserved for subtotal rows.");
+            }
             String previous = outputOwners.putIfAbsent(column.getAlias(), column.getName());
             if (previous != null && !previous.equals(column.getName())) {
                 throw RX.throwAUserTip("COLUMN_OUTPUT_ALIAS_COLLISION: '" + previous + "' and '"

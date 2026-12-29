@@ -1830,7 +1830,7 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
         // 获取实际使用的分页参数
         int actualStart = queryResult.getStart();
         int actualLimit = queryResult.getLimit();
-        Long totalCount = queryResult.getTotal() > 0
+        Long totalCount = request.isReturnTotal() || queryResult.getTotal() > 0
                 || (context.originalRequest != null && context.originalRequest.getTimeWindow() != null
                     && Boolean.TRUE.equals(context.originalRequest.getReturnTotal()))
                 ? queryResult.getTotal() : null;
@@ -1839,7 +1839,7 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
         boolean hasMore = false;
         if (totalCount != null) {
             // 有总数时，精确判断
-            hasMore = (actualStart + returnedCount) < totalCount;
+            hasMore = ((long) actualStart + returnedCount) < totalCount;
         } else {
             // 无总数时，根据返回条数判断（返回条数等于 limit 说明可能有更多）
             hasMore = returnedCount > 0 && returnedCount >= actualLimit;
@@ -1858,8 +1858,10 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
         if (returnedCount == 0) {
             SemanticQueryResponse.SemanticInfo semantic = new SemanticQueryResponse.SemanticInfo();
             semantic.setEmptyResult(true);
-            semantic.setEmptyReason("NO_MATCHING_ROWS");
-            semantic.setShouldAnswerDirectly(true);
+            // An empty noninitial page alone cannot establish that no rows match.
+            boolean outsidePage = actualStart > 0 && (totalCount == null || totalCount > 0);
+            semantic.setEmptyReason(outsidePage ? "PAGE_OUT_OF_RANGE" : "NO_MATCHING_ROWS");
+            semantic.setShouldAnswerDirectly(!outsidePage);
             response.setSemantic(semantic);
         }
 
@@ -1905,6 +1907,9 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
      */
     private String buildRangeDescription(int start, int returned,int actualLimit, Long totalCount, boolean hasMore) {
         if (returned == 0) {
+            if (start > 0 && (totalCount == null || totalCount > 0)) {
+                return totalCount == null ? "当前页无数据" : "当前页无数据，共 " + totalCount + " 条";
+            }
             return "无数据";
         }
 

@@ -7,6 +7,7 @@ import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.fsscript.exp.AbstractExp;
+import com.foggyframework.fsscript.exp.DefaultArgExp;
 import com.foggyframework.fsscript.exp.EmptyExp;
 import com.foggyframework.fsscript.exp.NullExp;
 import com.foggyframework.fsscript.parser.spi.Exp;
@@ -47,7 +48,12 @@ public class SqlFunctionExp extends AbstractExp<String> {
     @Override
     public Object evalValue(ExpEvaluator evaluator) {
         SqlExpContext ctx = (SqlExpContext) evaluator.getVar(SqlExpContext.CONTEXT_KEY);
-        String upper = functionName.toUpperCase();
+        String upper = functionName.toUpperCase(java.util.Locale.ROOT);
+        // FSScript parses IF(field=value, ...) as a default argument whose value is just the RHS.
+        if (("IF".equals(upper) || "IIF".equals(upper)) && !args.isEmpty()
+                && args.get(0) instanceof DefaultArgExp) {
+            throw new IllegalArgumentException("Use == for equality in IF/IIF conditions instead of =.");
+        }
 
         // 执行所有参数（过滤掉 EmptyExp，它代表零参数函数调用如 ROW_NUMBER()）
         // NullExp 需要显式保留为 SQL NULL，不能在这里被丢弃，否则 IF(cond, x, null) 会只剩两个参数。

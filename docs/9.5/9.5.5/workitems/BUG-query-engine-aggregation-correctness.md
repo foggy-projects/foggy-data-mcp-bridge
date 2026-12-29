@@ -49,3 +49,26 @@ mvn -B -ntp -pl foggy-dataset-model-engine -am test -DskipITs -Dlogging.level.ro
 | MySQL 8.0.44 | 318 |
 | PostgreSQL 15 | 318 |
 | SQL Server 2022 | 288 |
+
+## 后续修复
+
+基线 `d85ebc37` 已包含前述修复。先在项目中加入测试，确认 `PagingRequestTest` 有 2 项失败，`QueryEngineReviewTest` 有 5 项失败。`QueryCacheSemanticsTest` 分别连接 Caffeine 和独立 Redis，两次各有相同的 10 项失败，无执行错误。
+
+### 缓存
+
+- 查询缓存键从 v4 升到 v5。已有缓存会自然过期，部署后需要重新预热。
+- L1 记录实际起点、有效条数、去重和总数开关、排除列、空值排序，分开编码 WHERE、HAVING 和外层过滤条件。读写均使用请求条件，保留授权、数据源、模型版本和 JDBC 不可缓存条件检查。带过滤条件的重复查询必须实际命中。
+- L2 区分是否请求汇总。取汇总时将实际汇总 SQL 和独立绑定值纳入缓存键，包括预聚合计划。查询过程中参数变化时放弃写入。
+- `QueryCacheSemanticsTest` 使用内存 SQLite 执行真实查询，覆盖开关双向切换、整页及非整页偏移、过滤和排序。默认使用 Caffeine。复用现有 Redis 测试配置，设置 `v933.cache.provider=redis` 和独立实例的 `v933.redis.host`、`v933.redis.port`、`v933.redis.key-prefix`，可与 `QueryCacheLifecycleRealQueryIT`、`RedisCrossJvmCacheIT` 一起运行。
+
+### 接口行为
+
+- `start/limit` 优先，页码从 1 开始。请求总数且没有匹配时 `pagination.totalCount` 返回 0。非首页空页在总数为正或未知时返回 `PAGE_OUT_OF_RANGE`，不建议直接回答无数据。
+- 启用分组小计时，投影别名 `_rowType` 保留给行类型，冲突在 SQL 执行前报错。关闭总数时，当前页 MIN 和 MAX 支持同类型可比较值。文本使用 Java 自然顺序，可能与特定数据库排序规则不同。全量汇总仍优先采用数据库结果。
+- `IF` 和 `IIF` 条件中的 `field=value` 会被解析为默认参数，现在提示用 `==` 比较。保留 `groupBy.agg=COUNT` 统计所有行、`COUNT(field)` 只统计非空值的约定。
+
+### 后续修复验证
+
+- Maven 从 `addons/foggy-dataset-model-cache` 使用 `-am test` 验证依赖链。5,060 项中 5,058 项通过，无失败和错误。FSScript 中两项 `classpathStarBundleShouldAllowSiblingImportFromExplodedClasses` 按原有 Windows 条件跳过。引擎 4,088 项、缓存模块 135 项全部通过。
+- Caffeine 和实际 Redis 7.4.9 上，11 项查询语义用例各自全部通过。Redis 另有 2 项目录刷新和缓存生命周期用例、1 项跨 JVM 读写用例通过。校验相同请求会再次命中，并对照禁用或清空缓存的真实查询结果。
+- 沿用上面的五库回归集，每库补入 `QueryExecutionStepOrderingTest`。核对执行报告、必跑类及 JDBC 数据源校验。SQLite 568 项、MySQL 5.7 和 SQL Server 2022 各 301 项、MySQL 8.0.44 和 PostgreSQL 15 各 331 项，共 1,832 项全部通过，无跳过。

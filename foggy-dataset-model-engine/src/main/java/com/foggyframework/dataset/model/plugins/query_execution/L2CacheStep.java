@@ -77,7 +77,7 @@ public class L2CacheStep implements QueryExecutionStep {
 
         String modelName = ctx.getModelName();
         String pagingSql = ctx.refreshPagingSql();
-        List<?> params = ctx.getParams();
+        List<?> params = cacheParams(ctx);
         ctx.setExtData(LOOKUP_PAGING_SQL, pagingSql);
         ctx.setExtData(LOOKUP_PARAMS, params == null ? null : new ArrayList<>(params));
 
@@ -149,7 +149,7 @@ public class L2CacheStep implements QueryExecutionStep {
                 log.warn("Skip L2 cache write for model={}: lookup identity is unavailable", modelName);
                 return CONTINUE;
             }
-            if (!Objects.equals(pagingSql, ctx.getPagingSql()) || !Objects.equals(params, ctx.getParams())) {
+            if (!Objects.equals(pagingSql, ctx.getPagingSql()) || !Objects.equals(params, cacheParams(ctx))) {
                 log.warn("Skip L2 cache write for model={}: SQL identity changed after cache lookup", modelName);
                 return CONTINUE;
             }
@@ -166,6 +166,20 @@ public class L2CacheStep implements QueryExecutionStep {
         }
 
         return CONTINUE;
+    }
+
+    // The cached page includes totalData. Two identical page SQL statements may use
+    // different aggregate plans or bindings. Keep both sets of inputs separate.
+    private static List<?> cacheParams(QueryExecutionContext ctx) {
+        var model = ctx.getModelResultContext();
+        if (model == null || model.getRequest() == null || model.getRequest().getParam() == null
+                || !model.getRequest().getParam().isReturnTotal()) return ctx.getParams();
+        boolean preAgg = ctx.getPreAggAggregateSql() != null;
+        if (!preAgg && ctx.getQueryEngine() == null) return ctx.getParams();
+        String sql = preAgg ? ctx.getPreAggAggregateSql() : ctx.getQueryEngine().getAggSql();
+        List<?> values = preAgg ? ctx.getPreAggAggregateParams() : ctx.getQueryEngine().getAggValues();
+        return java.util.Arrays.asList(ctx.getParams() == null ? null : new ArrayList<>(ctx.getParams()),
+                sql, values == null ? null : new ArrayList<>(values));
     }
 
     /**

@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 final class QueryCacheKeyBuilder {
 
-    private static final String KEY_VERSION = "v4";
+    private static final String KEY_VERSION = "v5";
 
     private final QueryFingerprintBuilder fingerprintBuilder;
     private final QueryCacheProperties properties;
@@ -94,6 +94,8 @@ final class QueryCacheKeyBuilder {
                     + StableCanonicalEncoder.segment("scope", scope.get().canonical())
                     + StableCanonicalEncoder.segment(
                             "authorizationSignature", authorizationSignature)
+                    + StableCanonicalEncoder.segment("returnTotal",
+                            Boolean.toString(context.getRequest().getParam().isReturnTotal()))
                     + StableCanonicalEncoder.segment("sql", sql)
                     + StableCanonicalEncoder.segment("params", encodedParams.get());
             return properties.getKeyPrefix() + "l2:" + modelName + ":"

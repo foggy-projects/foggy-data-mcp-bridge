@@ -292,4 +292,65 @@ class QueryEngineReviewTest extends EcommerceTestSupport {
         assertEquals(1, aggregate.getItems().size());
         assertTrue(aggregate.getSchema().getSummary().contains("整体汇总"));
     }
+
+    @Test void requestedZeroTotalIsKnown() {
+        var result = execute(STOCK, List.of("id", "warehouse"),
+                r -> r.setSlice(List.of(condition("id", ">", 999))));
+        assertEquals(0L, result.getPagination().getTotalCount());
+        assertEquals("NO_MATCHING_ROWS", result.getSemantic().getEmptyReason());
+        assertTrue(result.getSemantic().getShouldAnswerDirectly());
+        var unknown = execute(STOCK, List.of("id"), r -> r.setReturnTotal(false));
+        assertNull(unknown.getPagination().getTotalCount());
+    }
+
+    @Test void emptyPageDoesNotClaimThereAreNoMatches() {
+        for (boolean total : List.of(true, false)) {
+            var result = execute(STOCK, List.of("id", "warehouse"), r -> {
+                r.setStart(4);
+                r.setLimit(2);
+                r.setReturnTotal(total);
+            });
+            if (total) assertEquals(4L, result.getTotal());
+            assertEquals(0, result.getPagination().getReturned());
+            assertEquals("PAGE_OUT_OF_RANGE", result.getSemantic().getEmptyReason());
+            assertFalse(result.getSemantic().getShouldAnswerDirectly());
+        }
+    }
+
+    @Test void subtotalRowTypeCannotOverwriteAUserMetric() {
+        var cols = List.of("warehouse", "SUM(orderPieces) AS _rowType");
+        var error = assertThrows(RuntimeException.class,
+                () -> execute(STOCK, cols, r -> r.setWithSubtotals(true)));
+        assertTrue(error.getMessage().contains("_rowType"), error.getMessage());
+        var regular = execute(STOCK, cols, r -> {});
+        assertEquals(12, number(totalData(regular, "_rowType")), 1e-9);
+    }
+
+    @Test void textExtremaPreserveTheActualValuesOnPageTotals() {
+        var result = execute(STOCK, List.of("id", "MIN(warehouse) AS firstWarehouse",
+                "MAX(warehouse) AS lastWarehouse"), r -> {
+            r.setWithSubtotals(true);
+            r.setReturnTotal(false);
+        });
+        var grand = result.getItems().stream().filter(row -> "grandTotal".equals(row.get("_rowType")))
+                .findFirst().orElseThrow();
+        assertEquals("A", grand.get("firstWarehouse"));
+        assertEquals("B", grand.get("lastWarehouse"));
+    }
+
+    @Test void countRowsAndCountNullableValuesHaveDifferentContracts() {
+        var all = execute(STOCK, List.of("warehouse", "orderWeight"), r -> r.setGroupBy(List.of(
+                new GroupByItem("warehouse", null), new GroupByItem("orderWeight", "COUNT"))));
+        var nonNull = execute(STOCK, List.of("warehouse", "COUNT(orderWeight) AS n"), r -> {});
+        assertEquals(4, number(totalData(all, "orderWeight")), 1e-9);
+        assertEquals(3, number(totalData(nonNull, "n")), 1e-9);
+    }
+
+    @Test void conditionalExpressionDoesNotSilentlyAcceptAssignment() {
+        var error = assertThrows(RuntimeException.class, () ->
+                execute(STOCK, List.of("id", "IF(id=2,1,0) AS bucket"), r -> r.setReturnTotal(false)));
+        assertTrue(error.getMessage().contains("=="), error.getMessage());
+        var valid = execute(STOCK, List.of("id", "IF(id==2,1,0) AS bucket"), r -> r.setReturnTotal(false));
+        assertEquals(1, valid.getItems().stream().filter(row -> number(row.get("bucket")) == 1).count());
+    }
 }

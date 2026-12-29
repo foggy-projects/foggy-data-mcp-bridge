@@ -52,6 +52,10 @@ public class QueryFingerprint {
      */
     private int pageNo;
     private int pageSize;
+    private Integer start;
+    private boolean distinct;
+    private boolean returnTotal;
+    private List<String> excludedColumns;
 
     /**
      * 是否包含原始 SQL 片段
@@ -126,6 +130,10 @@ public class QueryFingerprint {
                 + StableCanonicalEncoder.segment("groupBy", joinOrEmpty(groupBy))
                 + StableCanonicalEncoder.segment("conditions", joinOrEmpty(conditionSignatures))
                 + StableCanonicalEncoder.segment("orderBy", joinOrEmpty(orderBy))
+                + StableCanonicalEncoder.segment("excluded", joinOrEmpty(excludedColumns))
+                + StableCanonicalEncoder.segment("distinct", Boolean.toString(distinct))
+                + StableCanonicalEncoder.segment("returnTotal", Boolean.toString(returnTotal))
+                + StableCanonicalEncoder.segment("start", String.valueOf(start))
                 + StableCanonicalEncoder.segment("pageNo", Integer.toString(pageNo))
                 + StableCanonicalEncoder.segment("pageSize", Integer.toString(pageSize))
                 + StableCanonicalEncoder.segment("calculatedFieldCount", Integer.toString(calculatedFieldCount))

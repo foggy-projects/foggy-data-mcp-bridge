@@ -124,6 +124,26 @@ class QueryExecutionStepOrderingTest {
     }
 
     @Test
+    void l2TotalIdentityIncludesTheEffectiveAggregateSqlAndItsOwnBindings() {
+        QueryCacheProvider provider = mock(QueryCacheProvider.class);
+        var executor = new QueryExecutionStepExecutor(List.of(new L2CacheStep()));
+        var context = executionContext(provider);
+        context.getModelResultContext().getRequest().getParam().setReturnTotal(true);
+        context.getParams().add("page");
+        context.setPreAggAggregateSql("select sum(n) from rollup where region = ?");
+        context.setPreAggAggregateParams(new ArrayList<>(List.of("north")));
+        executor.executeBeforeExecute(context);
+        verify(provider).checkL2Cache(eq("SalesQueryModel"), anyString(),
+                eq(List.of(List.of("page"), context.getPreAggAggregateSql(), List.of("north"))),
+                eq(context.getModelResultContext()));
+
+        context.getPreAggAggregateParams().set(0, "south");
+        context.setExecutionResult(PagingResultImpl.of(List.of(), 0, 10, null, 0));
+        executor.executeAfterExecute(context);
+        verify(provider, never()).writeL2Cache(anyString(), anyString(), anyList(), any(), any());
+    }
+
+    @Test
     void l2WriteFailsClosedIfParametersChangeAfterLookup() {
         QueryCacheProvider provider = mock(QueryCacheProvider.class);
         L2CacheStep l2 = new L2CacheStep();

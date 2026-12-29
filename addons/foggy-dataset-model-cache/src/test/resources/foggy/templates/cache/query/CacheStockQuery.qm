@@ -1,0 +1,7 @@
+const stock = loadTableModel('CacheStock');
+export const queryModel = {
+    name: 'CacheStockQuery', model: stock,
+    columnGroups: [{ items: [{ref: stock.id}, {ref: stock.warehouse},
+        {ref: stock.pieces}, {ref: stock.weight}] }],
+    accesses: []
+};
