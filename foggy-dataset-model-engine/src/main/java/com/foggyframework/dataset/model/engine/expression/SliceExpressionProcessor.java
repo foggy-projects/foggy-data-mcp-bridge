@@ -63,6 +63,11 @@ public class SliceExpressionProcessor {
      * @return SQL 条件字符串
      */
     public String processExpression(String expression) {
+        return processFragment(expression).getSql();
+    }
+
+    /** Retain column dependencies for join planning and projection pruning. */
+    public SqlFragment processFragment(String expression) {
         if (expression == null || expression.isEmpty()) {
             throw RX.throwAUserTip("$expr 表达式不能为空");
         }
@@ -88,7 +93,7 @@ public class SliceExpressionProcessor {
                     log.debug("Processed $expr '{}' -> SQL: {}", expression, sql);
                 }
 
-                return sql;
+                return fragment;
             }
 
             throw RX.throwAUserTip("$expr 表达式执行结果无效: " + expression);

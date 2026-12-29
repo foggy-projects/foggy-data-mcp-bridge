@@ -6,6 +6,7 @@ import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
 import com.foggyframework.dataset.model.engine.JdbcModelQueryEngine;
+import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.spi.*;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.parser.spi.Exp;
@@ -39,6 +40,8 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
     private SqlExpContext context;
     private CalculateQueryContext calculateQueryContext;
     private boolean groupedQuery;
+    @lombok.Setter
+    private GroupAggregations groupAggregations = GroupAggregations.EMPTY;
     private final Map<String, Integer> originalIndexes = new LinkedHashMap<>();
     private final List<CalculatedDbColumn> liftedColumns = new ArrayList<>();
     private int hiddenSequence;
@@ -61,6 +64,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         // 创建 SQL 表达式上下文
         this.context = new SqlExpContext(queryModel, dialect, appCtx);
         this.context.setCalculateQueryContext(calculateQueryContext);
+        this.context.setGroupAggregations(groupAggregations);
 
         List<CalculatedFieldDef> normalizedFields = deduplicateQueryModelPredefinedFields(calculatedFields);
 
@@ -129,6 +133,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         if (this.context == null) {
             this.context = new SqlExpContext(queryModel, dialect, appCtx);
             this.context.setCalculateQueryContext(calculateQueryContext);
+            this.context.setGroupAggregations(groupAggregations);
         }
         return doProcessCalculatedField(fieldDef, appCtx);
     }
@@ -170,9 +175,14 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             boolean directWindow = windowClause && WindowExpressionLowering.windowCall(compiledExp);
             int dependencyDepth = dependencyDepth(compiledExp);
             if (windowClause) {
-                if (!dialect.supportsWindowFunctions() || !dialect.supportsCte()) throw diagnostic(fieldDef,
-                        "WINDOW_DIALECT_UNSUPPORTED", "This datasource cannot execute the required window result stages.",
-                        "Use a datasource with window and CTE support; for calendar comparisons use a supported timeWindow query.");
+                if (!dialect.supportsWindowFunctions() || !dialect.supportsCte()) {
+                    String reason = !dialect.supportsWindowFunctions()
+                            ? "WINDOW_RESULT_STAGE_WINDOW_FUNCTION_UNSUPPORTED"
+                            : "WINDOW_RESULT_STAGE_DERIVED_RENDERING_UNSUPPORTED";
+                    throw diagnostic(fieldDef, "WINDOW_DIALECT_UNSUPPORTED",
+                            reason + ": This datasource cannot execute the required window result stages.",
+                            "Use a datasource with window and CTE support; for calendar comparisons use a supported timeWindow query.");
+                }
                 validateWindowDependencies(fieldDef, compiledExp);
                 if (!directWindow) {
                     final int before = liftedColumns.size();

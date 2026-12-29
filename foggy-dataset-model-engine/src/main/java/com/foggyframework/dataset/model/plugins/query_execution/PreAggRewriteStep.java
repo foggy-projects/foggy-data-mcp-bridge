@@ -78,6 +78,12 @@ public class PreAggRewriteStep implements QueryExecutionStep {
             return CONTINUE;
         }
 
+        if (queryEngine.hasSubtotalStates()) {
+            recordExplainOutcome(ctx, PreAggRewriteResult.notApplied(
+                    "PREAGG_SUBTOTAL_STATES", "Subtotal averages require the original SUM and COUNT projections"));
+            return CONTINUE;
+        }
+
         // 获取查询模型
         JdbcQueryModel queryModel = queryEngine.getJdbcQueryModel();
         if (queryModel == null) {
@@ -91,6 +97,12 @@ public class PreAggRewriteStep implements QueryExecutionStep {
         if (ctx.getModelResultContext() != null
                 && ctx.getModelResultContext().getRequest() != null) {
             queryRequest = ctx.getModelResultContext().getRequest().getParam();
+        }
+        // A rollup groups by dimensions and loses distinct combinations of measure values.
+        if (queryRequest != null && queryRequest.isDistinct() && !queryRequest.hasGroupBy()) {
+            recordExplainOutcome(ctx, PreAggRewriteResult.notApplied(
+                    "PREAGG_DISTINCT_DETAIL", "DISTINCT requires the complete detail projection"));
+            return CONTINUE;
         }
 
         // 尝试预聚合重写（主查询）
@@ -140,7 +152,8 @@ public class PreAggRewriteStep implements QueryExecutionStep {
 
         // 无论主查询是否使用预聚合，都尝试为聚合查询（returnTotal）设置预聚合 SQL
         // 这样可以确保聚合查询也能受益于预聚合优化
-        if (queryRequest != null && queryRequest.isReturnTotal()) {
+        // The pre-aggregate count renderers reserve "total".
+        if (queryRequest != null && queryRequest.isReturnTotal() && !queryEngine.requiresPrivateCountAlias()) {
             if (stagePlanPolicy.allowsEquivalentFinalCount()) {
                 tryEquivalentFinalStageAggregatePreAggregation(ctx, interceptor, queryEngine, queryModel, queryRequest);
             } else if (stagePlanPolicy.skipsAllPreAgg()) {

@@ -53,6 +53,8 @@ public class L2CacheStep implements QueryExecutionStep {
 
     @Override
     public boolean supports(QueryExecutionPhase phase, QueryExecutionContext ctx) {
+        // A cached public row no longer carries its private SUM and COUNT.
+        if (ctx != null && ctx.getQueryEngine() != null && ctx.getQueryEngine().hasSubtotalStates()) return false;
         // Prepare 阶段也可以读缓存（虽不短路但可记录命中状态），但不建议在此阶段执行 afterExecute（不写缓存）
         return phase == QueryExecutionPhase.NORMAL_QUERY || phase == QueryExecutionPhase.PREPARE_MANAGED_RELATION;
     }

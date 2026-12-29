@@ -25,12 +25,21 @@ class AggregateCountRollupRegressionTest extends EcommerceTestSupport {
 
     @BeforeEach
     void fixture() {
-        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS aggregate_count_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, order_id INTEGER, source VARCHAR(16))");
-        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS aggregate_count_child (id INTEGER PRIMARY KEY, tenant_id INTEGER, order_id INTEGER, valid INTEGER, label VARCHAR(16), amount DECIMAL(10,2))");
+        createFixtureTable("aggregate_count_parent",
+                "id INTEGER PRIMARY KEY, tenant_id INTEGER, order_id INTEGER, source VARCHAR(16)");
+        createFixtureTable("aggregate_count_child",
+                "id INTEGER PRIMARY KEY, tenant_id INTEGER, order_id INTEGER, valid INTEGER, label VARCHAR(16), amount DECIMAL(10,2)");
         jdbcTemplate.update("DELETE FROM aggregate_count_child");
         jdbcTemplate.update("DELETE FROM aggregate_count_parent");
         jdbcTemplate.update("INSERT INTO aggregate_count_parent VALUES (1,1,1,'A'),(2,1,2,'A'),(3,1,3,'A'),(4,1,4,'A'),(5,2,1,'B')");
         jdbcTemplate.update("INSERT INTO aggregate_count_child VALUES (1,1,1,1,'x',10),(2,1,1,1,NULL,20),(3,1,2,1,'x',10),(4,1,2,1,'y',20),(5,1,3,1,'x',10),(6,1,3,1,'y',20),(7,1,1,0,'invalid',90),(8,2,1,1,'foreign',90)");
+    }
+
+    private void createFixtureTable(String table, String columns) {
+        String create = "sqlserver".equals(getDialectKey())
+                ? "IF OBJECT_ID(N'" + table + "', N'U') IS NULL CREATE TABLE "
+                : "CREATE TABLE IF NOT EXISTS ";
+        jdbcTemplate.execute(create + table + " (" + columns + ")");
     }
 
     @Test
@@ -113,17 +122,29 @@ class AggregateCountRollupRegressionTest extends EcommerceTestSupport {
     }
 
     @Test
-    void explicitSumExpressionShouldKeepRowsAndExposeKnownTotalLimitation() {
-        var request = request(true, "source", "sum(childCount) as childSum");
-        GroupRequestDef group = new GroupRequestDef();
-        group.setField("source");
-        request.setGroupBy(List.of(group));
-        request.setOrderBy(List.of());
-        var result = query(request, 0, 100);
-        assertEquals(6, number(rows(result).get(0).get("childSum")));
-        // Separate expression-total defect; the default relation rollup fix
-        // must not be described as a fix for calculated aggregate aliases.
-        assertNull(total(result).get("childSum"));
+    void explicitSumExpressionShouldRollUpRelationCountsInRowsAndTotal() {
+        for (boolean optimize : List.of(true, false)) {
+            var request = request(optimize, "source", "sum(childCount) as childSum");
+            GroupRequestDef group = new GroupRequestDef();
+            group.setField("source");
+            request.setGroupBy(List.of(group));
+            request.setOrderBy(List.of());
+            var result = query(request, 0, 100);
+            assertEquals(6, number(rows(result).get(0).get("childSum")));
+            assertEquals(6, number(total(result).get("childSum")));
+        }
+    }
+
+    @Test
+    void distinctWithRepeatedCountsKeepsOrderKeysInBothSqlPaths() {
+        for (boolean optimize : List.of(true, false)) {
+            var request = request(optimize, "orderId", "childCount");
+            request.setDistinct(true);
+            var result = query(request, 0, 2);
+            assertEquals(2, rows(result).size());
+            assertEquals(4, result.getPagingResult().getTotal());
+            assertEquals(6, number(total(result).get("childCount")));
+        }
     }
 
     private DbQueryRequestDef request(boolean optimize, String... columns) {

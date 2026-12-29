@@ -15,8 +15,8 @@ COUNT 输出列的默认外层汇总应为 SUM；右侧子查询仍使用原 Agg
 
 运行环境的固定依赖产物验证与当前 main 的实现分别记录，不将单个类的修复覆盖当成整套引擎升级。
 
-显式 `sum(childCount) as childSum` 的分组行正确，但该 alias 的 totalData 仍为 null。
-此独立缺口以真实 facade characterization 用例记录，未在本次默认 COUNT 汇总修复中修复。
+原验证中，显式 `sum(childCount) as childSum` 的分组行正确，但该 alias 的 totalData 为 null。
+后续由 [JDBC 查询隔离、聚合和分页](BUG-query-engine-aggregation-correctness.md) 修复，回归断言检查分组及总计均为 6。
 
 ## 验证（2026-10-10）
 

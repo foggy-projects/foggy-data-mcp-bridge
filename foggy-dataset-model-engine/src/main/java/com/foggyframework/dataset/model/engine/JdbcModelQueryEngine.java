@@ -16,6 +16,7 @@ import com.foggyframework.dataset.model.engine.expression.CalculateQueryContext;
 import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.SqlCalculatedFieldProcessor;
+import com.foggyframework.dataset.model.engine.expression.QueryCalculationException;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.formula.SqlFormulaService;
 import com.foggyframework.dataset.model.engine.formula.hierarchy.HierarchyOperator;
@@ -37,6 +38,7 @@ import com.foggyframework.dataset.model.engine.pivot.transport.SqliteCteDomainRe
 import com.foggyframework.dataset.model.engine.pivot.transport.UnsupportedDomainRenderer;
 import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
+import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.engine.query.OrderByFieldBindings;
 import com.foggyframework.dataset.model.engine.query.OrderByPlanner;
 import com.foggyframework.dataset.model.engine.query.SimpleSqlJdbcQueryVisitor;
@@ -49,6 +51,7 @@ import com.foggyframework.dataset.model.engine.stage.result.ResultStagePreparati
 import com.foggyframework.dataset.model.engine.stage.result.ResultStagePreparationFactory;
 import com.foggyframework.dataset.model.engine.stage.result.ResultStageRenderer;
 import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlan;
+import com.foggyframework.dataset.model.engine.total.SubtotalAverages;
 import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlanFactory;
 import com.foggyframework.dataset.model.engine.total.AggregateStateColumnFactory;
 import com.foggyframework.dataset.model.engine.total.AlgebraicTotalRenderer;
@@ -119,6 +122,10 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     JdbcQuery jdbcQuery;
 
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private GroupAggregations groupAggregations = GroupAggregations.EMPTY;
+
     SqlFormulaService sqlFormulaService;
 
     /**
@@ -176,6 +183,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
     /** Request-scoped totalData lowering result, also used by pre-aggregation guards. */
     @Setter(AccessLevel.NONE)
     TotalDataAggregatePlan totalDataAggregatePlan = TotalDataAggregatePlan.notApplicable();
+
+    /** Enabled only for JDBC executions whose result is passed to SubtotalStep. */
+    private SubtotalAverages subtotalAverages;
+
+    public boolean hasSubtotalStates() {
+        return subtotalAverages != null && !subtotalAverages.isEmpty();
+    }
 
     /** Source expression captured before buildAggColumn1 applies an aggregate wrapper. */
     @Getter(AccessLevel.NONE)
@@ -300,7 +314,17 @@ public class JdbcModelQueryEngine implements QueryEngine {
         Set<String> postAggregateNames = postAggregateNames(queryRequest);
 
         // 0.1 处理动态计算字段
-        processCalculatedFields(systemBundlesContext, queryRequest, context);
+        groupAggregations = GroupAggregations.bind(queryRequest.getGroupBy());
+        try {
+            processCalculatedFields(systemBundlesContext, queryRequest, context);
+        } catch (QueryCalculationException failure) {
+            if ("WINDOW_DIALECT_UNSUPPORTED".equals(failure.getCode())) {
+                // The dialect can reject a window before the compiled projections exist.
+                // Publish the same stage diagnostics using the original field definitions.
+                attachQueryStagePlan(context, queryRequest, jdbcQuery);
+            }
+            throw failure;
+        }
 
         //1.加入需要查询的列
         List<DbColumn> selectColumns = null;
@@ -434,13 +458,9 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     }
                     // hasAggregate=true: 表达式本身已包含聚合函数（如 SUM(totalAmount)），跳过
                     else if (!c.hasAggregate()) {
-                        // aggregationType!=null: 推断的聚合类型（如 totalAmount+2 推断为 SUM），用聚合函数包裹
-                        // aggregationType==null: 无聚合，加入 groupBy
-                        DbAggregation agg = c.getAggregationType() != null
-                                ? DbAggregation.valueOf(c.getAggregationType())
-                                : column.getAggregation();
+                        DbAggregation agg = groupAggregations.resolve(column);
                         AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), column.getDeclare(), column, agg);
-                        if (c.getAggregationType() == null) {
+                        if (aggColumn.getGroupByName() != null) {
                             jdbcQuery.addGroupBy(aggColumn, column);
                         }
                         jdbcQuery.getSelect().getColumns().set(idx, aggColumn);
@@ -448,7 +468,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 } else {
                     String declare = column.getDeclare(systemBundlesContext.getApplicationContext(),
                             jdbcQueryModel.getAlias(column.getQueryObject()), jdbcQueryModel.getDialect());
-                    AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), declare, column, column.getAggregation());
+                    AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), declare, column, groupAggregations.resolve(column));
                     jdbcQuery.addGroupBy(aggColumn, column);
 
                     //需要覆盖select列，确保会自动补上聚合函数
@@ -619,6 +639,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     private void markAggregateRelationOutput(DbColumn column) {
         if (column == null) {
+            return;
+        }
+        DbColumn source = aggregateSourceColumns.get(column);
+        if (source != null) {
+            markAggregateRelationOutput(source);
             return;
         }
         AggregateRelationOutputColumn aggregateRelationColumn = column.getDecorate(AggregateRelationOutputColumn.class);
@@ -838,7 +863,12 @@ public class JdbcModelQueryEngine implements QueryEngine {
                                      QueryStagePlan stagePlan) {
         SimpleSqlJdbcQueryVisitor v = new SimpleSqlJdbcQueryVisitor(
                 systemBundlesContext.getApplicationContext(), jdbcQueryModel, queryRequest);
-        jdbcQuery.accept(v);
+        if (subtotalAverages != null && totalDataAggregatePlan.requiresIndependentAggregateStates()
+                && (!queryRequest.isReturnTotal() || hasMultipleGroupDimensions(jdbcQuery))) {
+            subtotalAverages.render(jdbcQuery, totalDataAggregatePlan, v);
+        } else {
+            jdbcQuery.accept(v);
+        }
         List visitorValues = v.getValues();
         if (domainTransportInjection.hasCte()) {
             String ctePrefix = "with " + String.join(",\n", domainTransportInjection.cteFragments()) + "\n";
@@ -858,6 +888,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
         boolean countToSum = queryRequest.hasGroupBy();
         buildAggSqlForStagePlan(systemBundlesContext, queryRequest, jdbcQuery,
                 domainTransportInjection, stagePlan, countToSum);
+    }
+
+    private boolean hasMultipleGroupDimensions(JdbcQuery query) {
+        // A one-dimensional result can reuse totalData for its only synthetic row.
+        return query.getGroup() != null && query.getGroup().getGroups().stream()
+                .filter(group -> group.getAggColumn().getGroupByName() != null)
+                .limit(2).count() == 2;
     }
 
     /**
@@ -1527,7 +1564,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     private DbColumn windowDependencyProjection(SystemBundlesContext systemBundlesContext,
                                                 DbQueryColumn reference) {
-        DbAggregation aggregation = reference.getAggregation();
+        DbAggregation aggregation = groupAggregations.resolve(reference);
         if (aggregation == null
                 || aggregation == DbAggregation.NONE
                 || aggregation == DbAggregation.WINDOW) {
@@ -1552,7 +1589,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         for (DbColumn column : jdbcQuery.getSelect().getColumns()) {
 //            jdbcQueryModel.get
             AggregationDbColumn aggColumn = null;
-            DbAggregation c = column.getAggregation();
+            DbAggregation c = TotalDataAggregatePlanFactory.projectionAggregation(column);
             String qAlias = dialect.quoteIdentifier(column.getAlias());
             String colRef = jdbcQueryModel.getAlias(sqlQueryObject) + "." + qAlias;
 
@@ -1639,7 +1676,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
             aggColumns.add(aggColumn);
 
         }
-        aggColumns.add(new AggregationDbColumn(sqlQueryObject, "total", "count(*)", null, DbAggregation.COUNT));
+        aggColumns.add(new AggregationDbColumn(sqlQueryObject, totalCountAlias(), "count(*)", null, DbAggregation.COUNT));
         sqlQueryObject.setColumns(aggColumns);
 
         aggJdbcQuery.from(sqlQueryObject);
@@ -1670,6 +1707,14 @@ public class JdbcModelQueryEngine implements QueryEngine {
         return v.getSql();
     }
 
+
+    public String totalCountAlias() {
+        return TotalDataAggregatePlan.rowCountAlias(jdbcQuery.getSelect().getColumns());
+    }
+
+    public boolean requiresPrivateCountAlias() {
+        return !"total".equals(totalCountAlias());
+    }
 
     private void buildSlice(ModelResultContext context, JdbcQueryModel jdbcQueryModel, JdbcQuery jdbcQuery, SliceRequestDef sliceDef) {
         buildSlice(context, jdbcQueryModel, jdbcQuery, jdbcQuery.getWhere(), sliceDef, 0, "AND", true);
@@ -1814,6 +1859,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         // 计算字段需要遍历其引用的列来触发 JOIN
         if (jdbcColumn.isCalculatedField()) {
+            markAggregateRelationOutput(jdbcColumn);
             joinReferencedColumns(jdbcQuery, jdbcColumn);
             // 聚合条件需要添加到HAVING，否则添加到WHERE
             if (isAggregateCondition) {
@@ -1906,8 +1952,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
             return;
         }
 
-        pushAggregateRelationFilterIfSafe(jdbcQueryModel, jdbcColumn, sliceDef, parentLink,
-                aggregateRelationPushdownSafe);
+        // Retained OR and IS NULL predicates also need their RHS columns. Outer HAVING
+        // filters regrouped values and must never filter individual join keys.
+        markAggregateRelationOutput(jdbcColumn);
+        if (!forceCurrentListCondForAggregate && !isAggregateCondition) {
+            pushAggregateRelationFilterIfSafe(jdbcQueryModel, jdbcColumn, sliceDef, parentLink,
+                    aggregateRelationPushdownSafe);
+        }
 
         // 聚合条件需要添加到HAVING，否则添加到WHERE
         if (isAggregateCondition) {
@@ -1930,7 +1981,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
     private DbColumn buildModelMeasureHavingColumn(DbColumn measureColumn, String alias) {
         String declare = measureColumn.getDeclare(null, alias, jdbcQueryModel.getDialect());
         AggregationDbColumn aggregateColumn = buildAggColumn1(
-                measureColumn.getQueryObject(), declare, measureColumn, measureColumn.getAggregation());
+                measureColumn.getQueryObject(), declare, measureColumn, groupAggregations.resolve(measureColumn));
         return new AggregationDbColumn(
                 aggregateColumn.getQueryObject(),
                 aggregateColumn.getAlias(),
@@ -2352,7 +2403,14 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 null  // ApplicationContext 可选
         );
 
-        String sql = processor.processExpression(expression);
+        var fragment = processor.processFragment(expression);
+        for (DbQueryColumn ref : fragment.getReferencedColumns()) {
+            markAggregateRelationOutput(ref);
+            if (ref.getQueryObject() != null && !jdbcQuery.getFrom().getFromObject().isRootEqual(ref.getQueryObject())) {
+                jdbcQuery.join(ref.getQueryObject());
+            }
+        }
+        String sql = fragment.getSql();
 
         // 添加到条件列表（使用 parentLink 与其他条件保持一致）
         listCond.addRawSql(parentLink, sql);
@@ -2401,6 +2459,8 @@ public class JdbcModelQueryEngine implements QueryEngine {
             throw RX.throwAUserTip(DatasetMessages.queryColumnNotfound(rightFieldName, jdbcQueryModel.findDimension(rightFieldName)));
         }
 
+        markAggregateRelationOutput(leftColumn);
+        markAggregateRelationOutput(rightColumn);
         // 确保需要的表已 JOIN
         if (leftColumn.isCalculatedField()) {
             joinReferencedColumns(jdbcQuery, leftColumn);
@@ -2535,12 +2595,14 @@ public class JdbcModelQueryEngine implements QueryEngine {
     }
 
     private boolean isModelMeasureColumn(DbColumn column) {
-        if (column == null || !column.isMeasure()) {
+        if (column == null) {
             return false;
         }
         if (column instanceof CalculatedDbColumn calculated && (calculated.hasAggregate() || calculated.hasWindow())) {
             return false;
         }
+        if (groupAggregations.override(column) != null) return true;
+        if (!column.isMeasure()) return false;
         DbAggregation aggregation = column.getAggregation();
         return aggregation != null
                 && aggregation != DbAggregation.NONE
@@ -2747,6 +2809,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         if (processor instanceof SqlCalculatedFieldProcessor sqlProcessor) {
             sqlProcessor.setCalculateQueryContext(buildCalculateQueryContext(queryRequest, context));
+            sqlProcessor.setGroupAggregations(groupAggregations);
             sqlProcessor.setGroupedQuery(queryRequest.hasGroupBy());
         }
 

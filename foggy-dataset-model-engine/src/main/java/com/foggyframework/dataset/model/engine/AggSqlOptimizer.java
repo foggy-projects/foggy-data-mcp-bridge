@@ -5,6 +5,8 @@ import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.SimpleSqlJdbcQueryVisitor;
+import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlan;
+import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlanFactory;
 import com.foggyframework.dataset.model.impl.query.DbQueryGroupColumnImpl;
 import com.foggyframework.dataset.model.impl.utils.SqlQueryObject;
 import com.foggyframework.dataset.model.spi.*;
@@ -149,8 +151,8 @@ public class AggSqlOptimizer {
             }
         }
 
-        // 如果没有聚合列，直接返回原始SQL
-        if (aggRequiredColumns.isEmpty()) {
+        // Every DISTINCT projection participates in row identity, including non-measures.
+        if (aggRequiredColumns.isEmpty() || originalQuery.getSelect().isDistinct()) {
             String originalAggSql = buildAggSqlFromInner(innerSqlWithoutOrder, selectColumns, countToSum);
             return new OptimizationResult(originalAggSql, originalAggSql,
                     selectColumns.size(), selectColumns.size(),
@@ -197,22 +199,16 @@ public class AggSqlOptimizer {
      * </p>
      */
     private String buildOptimizedInnerSql(List<DbColumn> requiredColumns) {
-        // 保存原始 SELECT 列的副本（注意：必须是副本，否则恢复时会丢失原始列）
-        List<DbColumn> originalColumns = new ArrayList<>(originalQuery.getSelect().getColumns());
-
-        // 替换为精简的 SELECT
-        originalQuery.getSelect().setColumns(requiredColumns);
-
-        // 生成 SQL
-        SimpleSqlJdbcQueryVisitor visitor = new SimpleSqlJdbcQueryVisitor(
-                systemBundlesContext.getApplicationContext(), jdbcQueryModel, null);
-        originalQuery.accept(visitor);
-        String optimizedInnerSql = visitor.getSqlWithoutOrder();
-
-        // 恢复原始 SELECT
-        originalQuery.getSelect().setColumns(originalColumns);
-
-        return optimizedInnerSql;
+        List<DbColumn> originalColumns = originalQuery.getSelect().getColumns();
+        try {
+            originalQuery.getSelect().setColumns(requiredColumns);
+            SimpleSqlJdbcQueryVisitor visitor = new SimpleSqlJdbcQueryVisitor(
+                    systemBundlesContext.getApplicationContext(), jdbcQueryModel, null);
+            originalQuery.accept(visitor);
+            return visitor.getSqlWithoutOrder();
+        } finally {
+            originalQuery.getSelect().setColumns(originalColumns);
+        }
     }
 
     /**
@@ -244,11 +240,7 @@ public class AggSqlOptimizer {
                 continue;
             }
 
-            // 普通列，检查 getAggregation()
-            DbAggregation agg = column.getAggregation();
-            if (agg == null) {
-                agg = DbAggregation.NONE;
-            }
+            DbAggregation agg = TotalDataAggregatePlanFactory.projectionAggregation(column);
 
             switch (agg) {
                 case AVG:
@@ -297,7 +289,7 @@ public class AggSqlOptimizer {
         }
 
         // 添加 count(*) as total
-        aggExpressions.add("count(*) " + q("total"));
+        aggExpressions.add("count(*) " + q(TotalDataAggregatePlan.rowCountAlias(originalQuery.getSelect().getColumns())));
 
         StringBuilder sb = new StringBuilder();
         sb.append("select ");
@@ -386,7 +378,6 @@ public class AggSqlOptimizer {
      * @return true 如果是聚合列
      */
     private boolean isAggregateColumn(DbColumn column) {
-        DbAggregation agg = column.getAggregation();
-        return agg != null && agg != DbAggregation.NONE;
+        return TotalDataAggregatePlanFactory.projectionAggregation(column) != DbAggregation.NONE;
     }
 }

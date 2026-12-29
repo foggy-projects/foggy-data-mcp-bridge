@@ -31,6 +31,7 @@ import com.foggyframework.dataset.model.plugins.query_execution.ManagedRelationO
 import com.foggyframework.dataset.model.plugins.query_execution.ManagedSqlRelation;
 import com.foggyframework.dataset.model.plugins.query_execution.QueryExecutionContext;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
+import com.foggyframework.dataset.model.plugins.result_set_filter.SubtotalStep;
 import com.foggyframework.dataset.model.port.AdvancedQueryExecutionPort;
 import com.foggyframework.dataset.model.semantic.domain.DomainTransportPlanSpec;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
@@ -295,7 +296,8 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
                             ? c : column.getDecorate(com.foggyframework.dataset.model.spi.support.CalculatedDbColumn.class);
                     if (calculated != null && (calculated.hasWindow() || calculated.getResultStageDepth() > 0)) return false;
                     return (calculated != null && calculated.hasAggregate())
-                            || (column.getAggregation() != null && column.getAggregation() != com.foggyframework.dataset.model.spi.DbAggregation.NONE
+                            || (column instanceof com.foggyframework.dataset.model.spi.support.AggregationDbColumn
+                                && column.getAggregation() != null && column.getAggregation() != com.foggyframework.dataset.model.spi.DbAggregation.NONE
                                 && column.getAggregation() != com.foggyframework.dataset.model.spi.DbAggregation.WINDOW);
                 });
             }
@@ -1822,7 +1824,7 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
                 }
             }
             response.setItems(items);
-            returnedCount = items.size();
+            returnedCount = SubtotalStep.dataRowCount(request, items);
         }
 
         // 获取实际使用的分页参数
@@ -2145,7 +2147,7 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
 
         // 添加数据量信息
         if (queryResult != null && queryResult.getItems() != null) {
-            int rowCount = queryResult.getItems().size();
+            int rowCount = SubtotalStep.dataRowCount(request, queryResult.getItems());
             sb.append("，返回 ").append(rowCount).append(" 条数据");
             if (queryResult.getTotal() > rowCount) {
                 sb.append("（共 ").append(queryResult.getTotal()).append(" 条）");

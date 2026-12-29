@@ -1,6 +1,7 @@
 package com.foggyframework.dataset.model.engine.expression;
 
 import com.foggyframework.dataset.db.dialect.FDialect;
+import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import com.foggyframework.dataset.model.spi.JdbcQueryModel;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
@@ -54,6 +55,7 @@ public class SqlExpContext {
      * Query context required by restricted CALCULATE lowering.
      */
     private CalculateQueryContext calculateQueryContext;
+    private GroupAggregations groupAggregations = GroupAggregations.EMPTY;
 
     /**
      * When compiling a grouped formula metric, measure references should resolve

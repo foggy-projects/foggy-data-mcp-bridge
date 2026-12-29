@@ -10,6 +10,7 @@ import com.foggyframework.dataset.model.engine.compose.SqlGenerationResult;
 import com.foggyframework.dataset.model.engine.expression.SqlCalculatedFieldProcessor;
 import com.foggyframework.dataset.model.engine.formula.SqlFormulaService;
 import com.foggyframework.dataset.model.engine.query.DbQueryResult;
+import com.foggyframework.dataset.model.engine.total.SubtotalAverages;
 import com.foggyframework.dataset.model.impl.model.TableModelSupport;
 import com.foggyframework.dataset.model.interceptor.SqlLoggingInterceptor;
 import com.foggyframework.dataset.model.plugins.query_execution.QueryExecutionContext;
@@ -42,9 +43,7 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
 
     SqlFormulaService sqlFormulaService;
 
-    /**
-     * 计算字段处理器（延迟初始化）
-     */
+    /** Optional SPI override. An explicitly installed processor must support shared use. */
     private CalculatedFieldProcessor calculatedFieldProcessor;
 
     /**
@@ -81,10 +80,9 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
 
     @Override
     public CalculatedFieldProcessor getCalculatedFieldProcessor() {
-        if (calculatedFieldProcessor == null) {
-            calculatedFieldProcessor = new SqlCalculatedFieldProcessor(this, getDialect());
-        }
-        return calculatedFieldProcessor;
+        if (calculatedFieldProcessor != null) return calculatedFieldProcessor;
+        // Catalog models are shared. Bindings and window state belong to one compilation.
+        return new SqlCalculatedFieldProcessor(this, getDialect());
     }
 
 
@@ -125,6 +123,9 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
         PagingRequest<DbQueryRequestDef> form = context.getRequest();
 
         JdbcModelQueryEngine queryEngine = new JdbcModelQueryEngine(this, sqlFormulaService);
+        if (form.getParam().isWithSubtotals()) {
+            queryEngine.setSubtotalAverages(new SubtotalAverages());
+        }
 
         // 1. 构建查询语句（包含权限条件注入）
         queryEngine.analysisQueryRequest(systemBundlesContext, context);
@@ -447,6 +448,9 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
             sqlLoggingInterceptor.logExecutionTime(this.getName(), duration);
         }
 
+        if (queryEngine.hasSubtotalStates()) {
+            queryEngine.getSubtotalAverages().capture(items);
+        }
         // 对 items 中的数据进行格式化
         formatItems(items, queryEngine);
 
@@ -455,10 +459,16 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
         int total = 0;
         if (form.getParam().isReturnTotal()) {
             totalData = queryTotalData(execCtx, queryEngine);
-            Number it = (Number) totalData.get("total");
+            String countAlias = queryEngine.totalCountAlias();
+            Number it = (Number) totalData.get(countAlias);
             if (it != null) {
                 total = it.intValue();
-                totalData.put("total", total);
+                if ("total".equals(countAlias)) {
+                    totalData.put("total", total);
+                } else {
+                    // Preserve the public metric. Only pagination owns the internal count.
+                    totalData.remove(countAlias);
+                }
             }
         }
 

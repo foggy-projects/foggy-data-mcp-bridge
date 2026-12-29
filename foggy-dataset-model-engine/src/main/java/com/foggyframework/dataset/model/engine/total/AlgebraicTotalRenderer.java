@@ -134,7 +134,7 @@ public final class AlgebraicTotalRenderer {
                     BoundSqlExpression.of(StringUtils.isEmpty(expression) ? "NULL" : expression)));
         }
         projections.add(new ResultStagePlan.FinalProjection(
-                "total",
+                plan.rowCountAlias(),
                 ResultStagePlan.ColumnRole.PUBLIC_RESULT,
                 DbColumnType.INTEGER,
                 BoundSqlExpression.of("COUNT(*)")));
@@ -164,7 +164,7 @@ public final class AlgebraicTotalRenderer {
             totalProjections.add((StringUtils.isEmpty(expression) ? "NULL" : expression)
                     + " AS " + dialect.quoteIdentifier(alias));
         }
-        totalProjections.add("COUNT(*) AS " + dialect.quoteIdentifier("total"));
+        totalProjections.add("COUNT(*) AS " + dialect.quoteIdentifier(plan.rowCountAlias()));
         String sql = ctePrefix + "SELECT " + String.join(",\n       ", totalProjections)
                 + "\nFROM (\n" + baseSql + "\n) " + totalAlias;
         return new BoundSqlExpression(sql, params);

@@ -159,7 +159,7 @@ public final class TotalDataAggregatePlanFactory {
             SqlFragment fragment = calculated.getSqlFragment();
             return fragment == null ? null : fragment.getTotalExpression();
         }
-        DbAggregation aggregation = resolveAggregation(column);
+        DbAggregation aggregation = projectionAggregation(column);
         if (aggregation == DbAggregation.NONE || aggregation == DbAggregation.WINDOW) {
             return null;
         }
@@ -173,8 +173,9 @@ public final class TotalDataAggregatePlanFactory {
         return TotalExpressionNode.aggregate(aggregation.name(), BoundSqlExpression.of(source));
     }
 
-    private DbAggregation resolveAggregation(DbColumn column) {
-        if (column instanceof CalculatedDbColumn calculated) {
+    /** Simple aggregate expressions carry the operation on their fragment, scalar rows on the model. */
+    public static DbAggregation projectionAggregation(DbColumn column) {
+        if (column instanceof CalculatedDbColumn calculated && calculated.hasAggregate() && !calculated.hasWindow()) {
             String aggregationType = calculated.getAggregationType();
             if (StringUtils.isEmpty(aggregationType)) {
                 return DbAggregation.NONE;

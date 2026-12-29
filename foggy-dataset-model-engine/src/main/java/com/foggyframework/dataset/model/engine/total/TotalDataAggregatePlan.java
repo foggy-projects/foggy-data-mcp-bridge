@@ -5,6 +5,7 @@ import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
 import com.foggyframework.dataset.model.spi.DbAggregation;
+import com.foggyframework.dataset.model.spi.DbColumn;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 
 import java.util.ArrayList;
@@ -21,6 +22,26 @@ import java.util.Set;
  * Request-scoped plan for merging grouped aggregate states into totalData.
  */
 public final class TotalDataAggregatePlan {
+
+    /** Keep the historic count key unless a public metric owns it. JDBC labels can be case-insensitive. */
+    public static String rowCountAlias(List<DbColumn> columns) {
+        return countAlias(columns.stream().map(DbColumn::getAlias).toList());
+    }
+
+    public String rowCountAlias() {
+        return countAlias(publicAliases);
+    }
+
+    private static String countAlias(List<String> aliases) {
+        if (aliases.stream().noneMatch("total"::equalsIgnoreCase)) return "total";
+        Set<String> used = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String alias : aliases) {
+            if (alias != null) used.add(alias);
+        }
+        String alias = "__foggy_row_count";
+        while (used.contains(alias)) alias += "_";
+        return alias;
+    }
 
     public enum LoweringStatus {
         NOT_APPLICABLE,

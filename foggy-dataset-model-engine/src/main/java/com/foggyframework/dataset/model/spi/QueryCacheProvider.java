@@ -161,6 +161,9 @@ public interface QueryCacheProvider {
         if (context == null) {
             return false;
         }
+        // L1 snapshots contain neither the bound projection nor per-row AVG states.
+        if (context.getRequest() != null && context.getRequest().getParam() != null
+                && context.getRequest().getParam().isWithSubtotals()) return false;
         QueryCacheConfig config = context.getCacheConfig();
         return config != null && config.isL1Enabled();
     }

@@ -128,8 +128,11 @@ public class SqlColumnRefExp extends AbstractExp<String> {
             if (calcColumn.hasAggregate()) {
                 return null;
             }
-            return parseAggregation(calcColumn.getAggregationType());
+            DbAggregation override = ctx.getGroupAggregations().override(column);
+            return override != null ? override : parseAggregation(calcColumn.getAggregationType());
         }
+        DbAggregation override = ctx.getGroupAggregations().override(column);
+        if (override != null) return override;
         if (column.isMeasure()
                 && column.getAggregation() != null
                 && column.getAggregation() != DbAggregation.NONE) {

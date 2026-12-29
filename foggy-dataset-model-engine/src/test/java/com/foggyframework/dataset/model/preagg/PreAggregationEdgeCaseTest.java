@@ -168,6 +168,27 @@ class PreAggregationEdgeCaseTest {
     }
 
     @Test
+    void distinctDetailRowsMustKeepTheirValuesWithPreAggregationEnabled() {
+        var reference = queryFacade.queryModelResult(queryContext(distinctSales(), false)).getPagingResult();
+        var context = queryContext(distinctSales(), true);
+        var actual = queryFacade.queryModelResult(context).getPagingResult();
+        assertTrue(reference.getTotal() > 0);
+        assertEquals(reference.getTotal(), actual.getTotal());
+        assertEquals(reference.getTotalData(), actual.getTotalData());
+        assertEquals(reference.getItems().size(), actual.getItems().size());
+        assertEquals(Set.copyOf(reference.getItems()), Set.copyOf(actual.getItems()));
+    }
+
+    private DbQueryRequestDef distinctSales() {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("FactSalesPreAggQueryModel");
+        request.setColumns(List.of("product$categoryName", "salesAmount", "quantity"));
+        request.setDistinct(true);
+        request.setReturnTotal(true);
+        return request;
+    }
+
+    @Test
     @Order(3)
     @DisplayName("聚合查询（有维度+度量）应使用预聚合")
     void testAggregationQueryWithDimensionAndMeasures_ShouldUsePreAgg() {
