@@ -14,6 +14,7 @@ import com.foggyframework.dataset.model.engine.query.OrderBySqlRenderer;
 import com.foggyframework.dataset.model.engine.stage.QueryStagePlan;
 import com.foggyframework.dataset.model.engine.stage.QueryStageType;
 import com.foggyframework.dataset.model.engine.total.AggregateStateColumnFactory;
+import com.foggyframework.dataset.model.engine.total.SubtotalAverages;
 import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlan;
 import com.foggyframework.dataset.model.impl.query.DbQueryOrderColumnImpl;
 import com.foggyframework.dataset.model.spi.DbAggregation;
@@ -58,6 +59,15 @@ public final class ResultStagePreparationFactory {
             TotalDataAggregatePlan totalPlan, List<SliceRequestDef> postAggregateSlice,
             IdentityHashMap<DbColumn, DbColumn> aggregateSourceColumns, FDialect dialect,
             WindowDependencyResolver windowDependencyResolver, List<CalculatedDbColumn> calculatedColumns) {
+        return build(queryRequest, jdbcQuery, stagePlan, totalPlan, postAggregateSlice, aggregateSourceColumns,
+                dialect, windowDependencyResolver, calculatedColumns, null);
+    }
+
+    public ResultStagePreparation build(DbQueryRequestDef queryRequest, JdbcQuery jdbcQuery, QueryStagePlan stagePlan,
+            TotalDataAggregatePlan totalPlan, List<SliceRequestDef> postAggregateSlice,
+            IdentityHashMap<DbColumn, DbColumn> aggregateSourceColumns, FDialect dialect,
+            WindowDependencyResolver windowDependencyResolver, List<CalculatedDbColumn> calculatedColumns,
+            SubtotalAverages subtotalAverages) {
         if (!stagePlan.requiresPostAggregateRenderer()
                 && !stagePlan.requiresWindowResultRenderer()) {
             return null;
@@ -130,9 +140,13 @@ public final class ResultStagePreparationFactory {
             }
         }
 
+        List<Object> mainExpressionValues = new ArrayList<>();
+        if (subtotalAverages != null) {
+            subtotalAverages.appendStates(originalColumns, mainBaseColumns, totalPlan, mainExpressionValues);
+        }
         ResultStagePreparation.BaseProjection mainProjection = buildPreparedBaseProjection(
                 graph, mainBaseColumns, publicBaseAliases,
-                hiddenLastConsumerStageId, List.of(), dialect);
+                hiddenLastConsumerStageId, mainExpressionValues, dialect);
         ResultStagePreparation.BaseProjection totalProjection = buildPreparedBaseProjection(
                 graph, totalBaseColumns, publicBaseAliases,
                 hiddenLastConsumerStageId, stateExpressionValues, dialect);
@@ -404,7 +418,8 @@ public final class ResultStagePreparationFactory {
     }
 
     private String formatRatioPostAggregate(PostAggregateCalculationDef calc, String expr) {
-        return "percent".equals(calc.getFormat()) ? "(" + expr + ") * 100" : expr;
+        // Promote before division. Multiplying an already-truncated ratio cannot recover its fraction.
+        return ("percent".equals(calc.getFormat()) ? "100e0 * " : "1e0 * ") + expr;
     }
 
     private String buildPostAggregateFilterSql(
@@ -427,23 +442,45 @@ public final class ResultStagePreparationFactory {
                     "POST_AGGREGATE_SLICE_FIELD_NOT_SELECTED: slice field '" + field
                             + "' is not available in the post-aggregate stage.");
         }
-        params.add(slice.getValue());
-        return dialect.quoteIdentifier(field) + " " + normalizeOperator(slice.getOp()) + " ?";
-    }
-
-    private String normalizeOperator(String op) {
-        if (op == null) {
-            return "=";
+        String column = dialect.quoteIdentifier(field);
+        String op = slice.getOp() == null ? "=" : slice.getOp().trim().toLowerCase(Locale.ROOT);
+        Object value = slice.getValue();
+        switch (op) {
+            case "is null", "isnull", "null": return column + " IS NULL";
+            case "is not null", "isnotnull", "!null": return column + " IS NOT NULL";
+            case "in", "not in", "notin", "nin": {
+                if (!(value instanceof List<?> values) || values.isEmpty() || values.stream().anyMatch(java.util.Objects::isNull)) {
+                    throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires a nonempty list of values.");
+                }
+                params.addAll(values);
+                String bindings = String.join(", ", java.util.Collections.nCopies(values.size(), "?"));
+                return column + ("in".equals(op) ? " IN (" : " NOT IN (") + bindings + ")";
+            }
+            case "[]", "[)", "(]", "()": {
+                if (!(value instanceof List<?> bounds) || bounds.size() != 2
+                        || bounds.get(0) == null || bounds.get(1) == null) {
+                    throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires two bounds.");
+                }
+                params.addAll(bounds);
+                return "(" + column + (op.startsWith("[") ? " >= ?" : " > ?")
+                        + " AND " + column + (op.endsWith("]") ? " <= ?" : " < ?") + ")";
+            }
         }
-        return switch (op.toLowerCase()) {
-            case "eq" -> "=";
-            case "ne", "<>" -> "!=";
-            case "gt" -> ">";
-            case "gte" -> ">=";
-            case "lt" -> "<";
-            case "lte" -> "<=";
-            default -> op;
+        String comparison = switch (op) {
+            case "eq", "=" -> "=";
+            case "ne", "<>", "!=" -> "!=";
+            case "gt", ">" -> ">";
+            case "gte", ">=" -> ">=";
+            case "lt", "<" -> "<";
+            case "lte", "<=" -> "<=";
+            case "like", "not like" -> op;
+            default -> throw RX.throwAUserTip("POST_AGGREGATE_SLICE_OPERATOR_UNSUPPORTED: " + op);
         };
+        if (value == null || value instanceof List<?> || value instanceof java.util.Map<?, ?>) {
+            throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires a scalar value.");
+        }
+        params.add(value);
+        return column + " " + comparison + " ?";
     }
 
     private CalculatedDbColumn sourceCalculatedColumn(

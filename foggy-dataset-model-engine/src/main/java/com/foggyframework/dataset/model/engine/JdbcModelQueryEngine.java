@@ -338,6 +338,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
             selectColumns = new ArrayList<>(queryRequest.getColumns().size());
             for (String columnName : queryRequest.getColumns()) {
                 if (postAggregateNames.contains(columnName)) {
+                    if (findCalculatedColumn(columnName) != null
+                            || jdbcQueryModel.findJdbcColumnForSelectByName(columnName, false) != null) {
+                        throw RX.throwAUserTip("COLUMN_OUTPUT_ALIAS_COLLISION: post-aggregate name '"
+                                + columnName + "' hides a selected column.");
+                    }
                     continue;
                 }
                 // 先查找计算字段
@@ -361,7 +366,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
             }
         }
 
-        Map<String, String> outputOwners = new java.util.LinkedHashMap<>();
+        Map<String, String> outputOwners = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (DbColumn column : selectColumns) {
             if (queryRequest.isWithSubtotals() && queryRequest.hasGroupBy()
                     && "_rowType".equalsIgnoreCase(column.getAlias())) {
@@ -371,6 +376,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
             if (previous != null && !previous.equals(column.getName())) {
                 throw RX.throwAUserTip("COLUMN_OUTPUT_ALIAS_COLLISION: '" + previous + "' and '"
                         + column.getName() + "' both project to '" + column.getAlias() + "'.");
+            }
+        }
+        for (String name : postAggregateNames) {
+            if ((queryRequest.isWithSubtotals() && "_rowType".equalsIgnoreCase(name))
+                    || outputOwners.putIfAbsent(name, name) != null) {
+                throw RX.throwAUserTip("COLUMN_OUTPUT_ALIAS_COLLISION: post-aggregate name '"
+                        + name + "' conflicts with another output.");
             }
         }
         jdbcQuery.select(selectColumns);
@@ -521,7 +533,8 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     queryRequest, jdbcQuery, stagePlan, totalDataAggregatePlan,
                     postAggregateSlice, aggregateSourceColumns, resultDialect,
                     reference -> windowDependencyProjection(
-                            systemBundlesContext, reference), calculatedColumns);
+                            systemBundlesContext, reference), calculatedColumns,
+                    needsSubtotalWeights(queryRequest, jdbcQuery) ? subtotalAverages : null);
             if (stagePlan.requiresPostAggregateRenderer()) {
                 generateWithPostAggregateWrapping(systemBundlesContext, queryRequest, jdbcQuery, domainTransportInjection, stagePlan);
             } else if (stagePlan.requiresWindowResultRenderer()) {
@@ -723,10 +736,10 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         if (queryRequest.getCalculatedFields() != null && !queryRequest.getCalculatedFields().isEmpty()) {
             List<CalculatedFieldDef> remaining = new ArrayList<>();
-            Set<String> aggregateAliases = selectedAggregateAliases(queryRequest);
+            Set<String> aggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest);
             for (CalculatedFieldDef cf : queryRequest.getCalculatedFields()) {
                 PostAggregateCalculationDef postAggregateCalculation =
-                        PostAggregateRatioToTotalSupport.toCalculation(cf.getName(), cf.getExpression(), aggregateAliases);
+                        PostAggregateRatioToTotalSupport.toCalculation(cf, aggregateAliases);
                 if (postAggregateCalculation == null) {
                     remaining.add(cf);
                     continue;
@@ -750,7 +763,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         if (items == null || items.isEmpty()) {
             return;
         }
-        Set<String> aggregateAliases = selectedAggregateAliases(queryRequest);
+        Set<String> aggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest);
         for (PostAggregateCalculationDef item : items) {
             if (StringUtils.isEmpty(item.getName())) {
                 throw RX.throwAUserTip("POST_AGGREGATE_CALCULATION_INVALID: postAggregateCalculations entries require a non-empty name.");
@@ -774,38 +787,6 @@ public class JdbcModelQueryEngine implements QueryEngine {
                         + "' measure '" + item.getMeasure() + "' must reference a selected aggregate alias from columns[].");
             }
         }
-    }
-
-    private Set<String> selectedAggregateAliases(DbQueryRequestDef queryRequest) {
-        Set<String> aliases = new LinkedHashSet<>();
-        List<String> columns = queryRequest == null ? null : queryRequest.getColumns();
-        if (columns == null) {
-            columns = List.of();
-        }
-        Pattern pattern = Pattern.compile(
-                "(?i)\\b(?:sum|avg|count|countd|count_distinct|min|max|stddev_pop|stddev_samp|var_pop|var_samp)\\s*\\([^)]*\\)\\s+(?:as\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\b");
-        Pattern simpleAggregateExpression = Pattern.compile(
-                "(?i)^\\s*(?:sum|avg|count|countd|count_distinct|min|max|stddev_pop|stddev_samp|var_pop|var_samp)\\s*\\([^)]*\\)\\s*$");
-        for (String column : columns) {
-            if (column == null) {
-                continue;
-            }
-            Matcher matcher = pattern.matcher(column);
-            if (matcher.find()) {
-                aliases.add(matcher.group(1));
-            }
-        }
-        if (queryRequest != null && queryRequest.getCalculatedFields() != null) {
-            for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
-                if (field == null || StringUtils.isEmpty(field.getName()) || StringUtils.isEmpty(field.getExpression())) {
-                    continue;
-                }
-                if (simpleAggregateExpression.matcher(field.getExpression()).find()) {
-                    aliases.add(field.getName());
-                }
-            }
-        }
-        return aliases;
     }
 
     private Set<String> postAggregateNames(DbQueryRequestDef queryRequest) {
@@ -867,8 +848,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                                      QueryStagePlan stagePlan) {
         SimpleSqlJdbcQueryVisitor v = new SimpleSqlJdbcQueryVisitor(
                 systemBundlesContext.getApplicationContext(), jdbcQueryModel, queryRequest);
-        if (subtotalAverages != null && totalDataAggregatePlan.requiresIndependentAggregateStates()
-                && (!queryRequest.isReturnTotal() || hasMultipleGroupDimensions(jdbcQuery))) {
+        if (needsSubtotalWeights(queryRequest, jdbcQuery)) {
             subtotalAverages.render(jdbcQuery, totalDataAggregatePlan, v);
         } else {
             jdbcQuery.accept(v);
@@ -892,6 +872,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
         boolean countToSum = queryRequest.hasGroupBy();
         buildAggSqlForStagePlan(systemBundlesContext, queryRequest, jdbcQuery,
                 domainTransportInjection, stagePlan, countToSum);
+    }
+
+    private boolean needsSubtotalWeights(DbQueryRequestDef request, JdbcQuery query) {
+        return subtotalAverages != null && totalDataAggregatePlan.requiresIndependentAggregateStates()
+                && (!request.isReturnTotal() || hasMultipleGroupDimensions(query));
     }
 
     private boolean hasMultipleGroupDimensions(JdbcQuery query) {
@@ -1000,6 +985,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         SimpleSqlJdbcQueryVisitor v1 = new SimpleSqlJdbcQueryVisitor(
                 systemBundlesContext.getApplicationContext(), jdbcQueryModel, queryRequest);
+        v1.getValues().addAll(preparation.expressionValues(ResultStagePlan.Mode.MAIN));
         jdbcQuery.accept(v1);
         String stage1Sql = v1.getSql();
         List<Object> stage1Params = new ArrayList<>(v1.getValues());
@@ -1041,6 +1027,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     column.getType(),
                     BoundSqlExpression.of(dialect.quoteIdentifier(alias))));
         }
+        appendSubtotalWeightProjections(projections);
         return projections;
     }
 
@@ -1104,6 +1091,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         SimpleSqlJdbcQueryVisitor v1 = new SimpleSqlJdbcQueryVisitor(
                 systemBundlesContext.getApplicationContext(), jdbcQueryModel, queryRequest);
+        v1.getValues().addAll(preparation.expressionValues(ResultStagePlan.Mode.MAIN));
         jdbcQuery.accept(v1);
         String stage1Sql = v1.getSql();
         List<Object> stage1Params = new ArrayList<>(v1.getValues());
@@ -1144,7 +1132,18 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     DbColumnType.NUMBER,
                     BoundSqlExpression.of(dialect.quoteIdentifier(calc.getName()))));
         }
+        appendSubtotalWeightProjections(projections);
         return projections;
+    }
+
+    private void appendSubtotalWeightProjections(List<ResultStagePlan.FinalProjection> projections) {
+        if (!hasSubtotalStates()) return;
+        for (var column : requireResultStagePreparation().baseProjectionPlan().main().columns()) {
+            if (subtotalAverages.isWeightAlias(column.alias())) {
+                projections.add(new ResultStagePlan.FinalProjection(
+                        column.alias(), column.role(), column.type(), column.expression()));
+            }
+        }
     }
 
     private void applySharedResultStageRender(ResultStagePlan.RenderResult rendered) {
@@ -1744,7 +1743,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         // 处理 $field 字段引用
         if (sliceDef._isFieldReference()) {
-            buildFieldReferenceCondition(jdbcQueryModel, jdbcQuery, listCond, sliceDef, level, parentLink);
+            buildFieldReferenceCondition(jdbcQueryModel, jdbcQuery, listCond, sliceDef, false, parentLink);
             return;
         }
 
@@ -1786,15 +1785,15 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
         // 处理 $field 字段引用
         if (havingDef._isFieldReference()) {
-            if (!isAggregateCondition(havingDef.getField())) {
+            if (!isAggregateCondition(havingDef.getField()) && !isModelMeasureCondition(havingDef.getField())) {
                 throw RX.throwAUserTip("HAVING_REQUIRES_AGGREGATE_FIELD: request.having field '" + havingDef.getField()
                         + "' is not an aggregate measure. Use slice for row-level filters.");
             }
-            if (!isAggregateCondition(havingDef._getReferencedField())) {
+            if (!isAggregateCondition(havingDef._getReferencedField()) && !isModelMeasureCondition(havingDef._getReferencedField())) {
                 throw RX.throwAUserTip("HAVING_REQUIRES_AGGREGATE_FIELD: request.having $field reference '" + havingDef._getReferencedField()
                         + "' is not an aggregate measure.");
             }
-            buildFieldReferenceCondition(jdbcQueryModel, jdbcQuery, listCond, havingDef, level, parentLink);
+            buildFieldReferenceCondition(jdbcQueryModel, jdbcQuery, listCond, havingDef, true, parentLink);
             return;
         }
 
@@ -1893,46 +1892,18 @@ public class JdbcModelQueryEngine implements QueryEngine {
             if (pp != null && (isHierarchyColumn || hierarchyOp != null)) {
                 //这是一个parentChild维的层级查询，条件重写为使用closure表
                 hierarchyCondition = true;
-                boolean isAncestorDirection = hierarchyOp != null && hierarchyOp.isAncestorDirection();
-
-                if (isSelfInclusiveHierarchyOperator(hierarchyOp)) {
-                    buildSelfInclusiveHierarchyCondition(jdbcQueryModel, jdbcQuery, listCond, jdbcColumn, pp, hierarchyOp, sliceDef, parentLink);
+                if (hierarchyOp != null) {
+                    // Membership is a predicate, not a join. Each fact can match several
+                    // ancestors or another branch of an OR and must still appear only once.
+                    buildHierarchyCondition(jdbcQueryModel, jdbcQuery, listCond, jdbcColumn, pp,
+                            hierarchyOp, sliceDef, parentLink);
                     return;
                 }
 
-                if (isAncestorDirection && pp.getAncestorClosureQueryObject() != null) {
-                    // 祖先方向: JOIN closure ON fact.FK = closure.parent_id, WHERE closure.child_id = value
-                    jdbcQuery.join(pp.getAncestorClosureQueryObject());
-                    alias = jdbcQueryModel.getAlias(pp.getAncestorClosureQueryObject());
-                    jdbcColumn = pp.getChildKeyJdbcColumn();
-                } else {
-                    // 后代方向（默认）: JOIN closure ON fact.FK = closure.child_id, WHERE closure.parent_id = value
-                    jdbcQuery.join(pp.getClosureQueryObject());
-                    alias = jdbcQueryModel.getAlias(pp.getClosureQueryObject());
-                    jdbcColumn = pp.getParentKeyJdbcColumn();
-                }
-
-                // 处理层级操作符的 distance 条件
-                if (hierarchyOp != null) {
-                    // 当闭包操作符在 $or 内时，distance 条件和值条件必须封装在子组内，
-                    // 否则 SQL 运算优先级会导致 distance 条件与错误的分支结合。
-                    // 例如 $or [IS NULL, descendantsOf(1)] 应生成:
-                    //   (company_id IS NULL OR (closure.distance > 0 AND closure.parent_id = 1))
-                    // 而不是:
-                    //   (company_id IS NULL AND closure.distance > 0 OR closure.parent_id = 1)
-                    if ("OR".equalsIgnoreCase(parentLink)) {
-                        JdbcQuery.JdbcGroupCond subGroup = jdbcQuery.getWhere().newGroupCond(parentLink);
-                        hierarchyOp.buildDistanceCondition(subGroup, alias, sliceDef.getMaxDepth());
-                        sliceDef.setOp(sliceDef.getValue() instanceof List ? "in" : "=");
-                        sqlFormulaService.buildAndAddToJdbcCond(subGroup, sliceDef.getOp(), jdbcColumn, alias,
-                                sliceDef.getValue(), "AND", jdbcQueryModel.getDialect());
-                        listCond.addCond(subGroup);
-                        return;
-                    }
-                    hierarchyOp.buildDistanceCondition(listCond, alias, sliceDef.getMaxDepth());
-                    // 将 op 转换为标准操作符（in 或 =）
-                    sliceDef.setOp(sliceDef.getValue() instanceof List ? "in" : "=");
-                }
+                // An explicit hierarchy view can also project the matched closure row.
+                jdbcQuery.join(pp.getClosureQueryObject());
+                alias = jdbcQueryModel.getAlias(pp.getClosureQueryObject());
+                jdbcColumn = pp.getParentKeyJdbcColumn();
             }
         }
         if (!hierarchyCondition
@@ -2019,15 +1990,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
         return false;
     }
 
-    private void buildSelfInclusiveHierarchyCondition(JdbcQueryModel jdbcQueryModel,
-                                                      JdbcQuery jdbcQuery,
-                                                      JdbcQuery.JdbcListCond listCond,
-                                                      DbColumn jdbcColumn,
-                                                      DbModelParentChildDimensionImpl pp,
-                                                      HierarchyOperator hierarchyOp,
-                                                      CondRequestDef sliceDef,
-                                                      String parentLink) {
-        boolean isAncestorDirection = hierarchyOp != null && hierarchyOp.isAncestorDirection();
+    private void buildHierarchyCondition(JdbcQueryModel jdbcQueryModel, JdbcQuery jdbcQuery,
+                                         JdbcQuery.JdbcListCond listCond, DbColumn jdbcColumn,
+                                         DbModelParentChildDimensionImpl pp, HierarchyOperator hierarchyOp,
+                                         CondRequestDef sliceDef, String parentLink) {
+        boolean isAncestorDirection = hierarchyOp.isAncestorDirection();
         QueryObject closureObject = isAncestorDirection && pp.getAncestorClosureQueryObject() != null
                 ? pp.getAncestorClosureQueryObject()
                 : pp.getClosureQueryObject();
@@ -2046,6 +2013,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         DbColumn valueColumn = isAncestorDirection ? pp.getChildKeyJdbcColumn() : pp.getParentKeyJdbcColumn();
         List<Object> values = formatHierarchyValues(valueColumn, sliceDef.getOp(), sliceDef.getValue());
         if (values.isEmpty()) {
+            listCond.addRawSql(parentLink, "1=0");
             return;
         }
 
@@ -2054,43 +2022,24 @@ public class JdbcModelQueryEngine implements QueryEngine {
         String closureMatchKey = isAncestorDirection ? pp.getParentKey() : pp.getChildKey();
         String placeholders = buildPlaceholders(values.size());
 
-        StringBuilder sql = new StringBuilder();
-        sql.append("(")
-                .append(baseColumn)
-                .append(" in (")
-                .append(placeholders)
-                .append(") or exists (select 1 from ")
-                .append(closureObject.getBody())
-                .append(" ")
-                .append(closureAlias)
-                .append(" where ")
-                .append(closureAlias)
-                .append(".")
-                .append(closureValueKey)
-                .append(" in (")
-                .append(placeholders)
-                .append(") and ")
-                .append(closureAlias)
-                .append(".")
-                .append(closureMatchKey)
-                .append(" = ")
-                .append(baseColumn);
-        if (sliceDef.getMaxDepth() != null) {
-            sql.append(" and ")
-                    .append(closureAlias)
-                    .append(".distance <= ")
-                    .append(sliceDef.getMaxDepth());
+        // Render the registered operator's distance rule inside the correlated subquery.
+        var where = new JdbcQuery().getWhere();
+        where.and(closureAlias + "." + closureMatchKey + " = " + baseColumn);
+        where.andList(closureAlias + "." + closureValueKey + " in (" + placeholders + ")", values);
+        hierarchyOp.buildDistanceCondition(where, closureAlias, sliceDef.getMaxDepth());
+        var visitor = new SimpleSqlJdbcQueryVisitor(null, jdbcQueryModel, null);
+        visitor.acceptWhere(where);
+        String sql = "exists (select 1 from " + closureObject.getBody() + " " + closureAlias
+                + visitor.getSql() + ")";
+        List<Object> params = new ArrayList<>();
+        if (isSelfInclusiveHierarchyOperator(hierarchyOp)) {
+            // Strict closure tables omit the self link.
+            sql = "(" + baseColumn + " in (" + placeholders + ") or " + sql + ")";
+            params.addAll(values);
         }
-        sql.append("))");
-
-        List<Object> params = new ArrayList<>(values.size() * 2);
-        params.addAll(values);
-        List<Object> bodyParameters = closureObject.getBodyParameters();
-        if (bodyParameters != null && !bodyParameters.isEmpty()) {
-            params.addAll(bodyParameters);
-        }
-        params.addAll(values);
-        listCond.listLink(sql.toString(), params, parentLink);
+        if (closureObject.getBodyParameters() != null) params.addAll(closureObject.getBodyParameters());
+        params.addAll(visitor.getValues());
+        listCond.listLink(sql, params, parentLink);
     }
 
     private List<Object> formatHierarchyValues(DbColumn valueColumn, String op, Object rawValue) {
@@ -2434,13 +2383,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
      * @param jdbcQuery      JDBC 查询对象
      * @param listCond       条件列表
      * @param sliceDef       条件定义
-     * @param level          嵌套层级
+     * @param having         使用分组后的度量表达式
      * @param parentLink     父级连接类型（AND/OR）
      * @since 8.3.0
      */
     private void buildFieldReferenceCondition(JdbcQueryModel jdbcQueryModel, JdbcQuery jdbcQuery,
                                                JdbcQuery.JdbcListCond listCond, CondRequestDef sliceDef,
-                                               int level, String parentLink) {
+                                               boolean having, String parentLink) {
         String leftFieldName = sliceDef.getField();
         String rightFieldName = sliceDef._getReferencedField();
         String op = sliceDef.getOp();
@@ -2482,8 +2431,12 @@ public class JdbcModelQueryEngine implements QueryEngine {
         String rightAlias = jdbcQueryModel.getAlias(rightColumn.getQueryObject());
 
         // 构建 SQL 表达式
-        String leftSql = buildColumnSql(leftColumn, leftAlias);
-        String rightSql = buildColumnSql(rightColumn, rightAlias);
+        String leftSql = having && isModelMeasureColumn(leftColumn)
+                ? buildModelMeasureHavingColumn(leftColumn, leftAlias).getDeclare(null, leftAlias, jdbcQueryModel.getDialect())
+                : buildColumnSql(leftColumn, leftAlias);
+        String rightSql = having && isModelMeasureColumn(rightColumn)
+                ? buildModelMeasureHavingColumn(rightColumn, rightAlias).getDeclare(null, rightAlias, jdbcQueryModel.getDialect())
+                : buildColumnSql(rightColumn, rightAlias);
         String normalizedOp = normalizeOperator(op);
 
         String sql = leftSql + " " + normalizedOp + " " + rightSql;

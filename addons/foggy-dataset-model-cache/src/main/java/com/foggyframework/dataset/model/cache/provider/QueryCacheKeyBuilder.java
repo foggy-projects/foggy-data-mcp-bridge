@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 final class QueryCacheKeyBuilder {
 
-    private static final String KEY_VERSION = "v5";
+    private static final String KEY_VERSION = "v6";
 
     private final QueryFingerprintBuilder fingerprintBuilder;
     private final QueryCacheProperties properties;

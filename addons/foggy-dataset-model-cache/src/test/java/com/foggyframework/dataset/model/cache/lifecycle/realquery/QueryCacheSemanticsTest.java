@@ -3,9 +3,11 @@ package com.foggyframework.dataset.model.cache.lifecycle.realquery;
 import com.foggyframework.dataset.client.domain.PagingRequest;
 import com.foggyframework.dataset.model.cache.provider.CaffeineQueryCacheProvider;
 import com.foggyframework.dataset.model.cache.provider.RedisQueryCacheProvider;
+import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
+import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
@@ -185,6 +187,52 @@ class QueryCacheSemanticsTest {
             var ctx = run(r, 0, 10, true, false);
             assertEquals(filtered ? 3 : 4, ctx.getPagingResult().getItems().size());
             assertEquals(i > 0, ctx.getCacheConfig().isL1CacheHit());
+        }
+    }
+
+    private DbQueryRequestDef calculated(String expression) {
+        var r = request("id", "scaled");
+        r.setCalculatedFields(List.of(new CalculatedFieldDef("scaled", expression)));
+        return r;
+    }
+
+    @Test void l1CanReuseDeterministicCalculatedFields() {
+        var cold = run(calculated("pieces * 2"), 0, 10, true, false);
+        var same = run(calculated("pieces * 2"), 0, 10, true, false);
+        var changed = run(calculated("pieces * 3"), 0, 10, true, false);
+        assertEquals(cold.getPagingResult().getItems(), same.getPagingResult().getItems());
+        assertNotEquals(cold.getPagingResult().getItems(), changed.getPagingResult().getItems());
+        assertFalse(changed.getCacheConfig().isL1CacheHit());
+        assertTrue(same.getCacheConfig().isL1CacheHit(), "Identical calculated fields should hit L1");
+    }
+
+    private DbQueryRequestDef post(String kind) {
+        var r = request("warehouse", "SUM(pieces) AS n");
+        r.setPostAggregateCalculations(List.of(
+                new PostAggregateCalculationDef("stat", kind, "n", "grandTotal", "value")));
+        return r;
+    }
+
+    @Test void l1ReusesTheSamePostAggregateButDistinguishesKinds() {
+        var first = run(post("rankByMeasure"), 0, 10, true, false);
+        var changed = run(post("cumulativeSum"), 0, 10, true, false);
+        var control = run(post("cumulativeSum"), 0, 10, false, false);
+        assertNotEquals(control.getPagingResult().getItems(), first.getPagingResult().getItems());
+        assertEquals(control.getPagingResult().getItems(), changed.getPagingResult().getItems());
+        assertFalse(changed.getCacheConfig().isL1CacheHit());
+        var same = run(post("cumulativeSum"), 0, 10, true, false);
+        assertEquals(control.getPagingResult().getItems(), same.getPagingResult().getItems());
+        assertTrue(same.getCacheConfig().isL1CacheHit(), "Repeated cumulative sum should hit L1");
+    }
+
+    @Test void l1ReusesPostAggregateShorthandAfterNormalization() {
+        for (int i = 0; i < 2; i++) {
+            var query = request("warehouse", "SUM(pieces) AS n", "stat");
+            query.setCalculatedFields(new ArrayList<>(List.of(
+                    new CalculatedFieldDef("stat", "cumulative_sum(n, desc)"))));
+            var result = run(query, 0, 10, true, false);
+            assertEquals(2, result.getPagingResult().getItems().size());
+            assertEquals(i > 0, result.getCacheConfig().isL1CacheHit());
         }
     }
 }

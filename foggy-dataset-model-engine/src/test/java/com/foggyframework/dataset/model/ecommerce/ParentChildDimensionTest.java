@@ -1388,6 +1388,62 @@ class ParentChildDimensionTest extends EcommerceTestSupport {
         }
     }
 
+    private DbQueryRequestDef teamSales(SliceRequestDef filter) {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("FactTeamSalesQueryModel");
+        request.setColumns(List.of("salesAmount"));
+        request.setReturnTotal(true);
+        request.setSlice(List.of(filter));
+        return request;
+    }
+
+    private BigDecimal salesTotal(DbQueryRequestDef request) {
+        var result = jdbcService.queryModelData(PagingRequest.buildPagingRequest(request, 50));
+        var totals = assertInstanceOf(Map.class, result.getTotalData());
+        return toBigDecimal(assertInstanceOf(Number.class, totals.get("salesAmount")));
+    }
+
+    @Test
+    @Order(200)
+    void overlappingAncestorsDoNotDoubleCountTheSameFact() {
+        // T002 is itself under T001. A sale can have both ancestors.
+        var expected = executeQueryForObject("""
+                SELECT SUM(fs.sales_amount) FROM fact_team_sales fs
+                WHERE EXISTS (SELECT 1 FROM team_closure c WHERE c.team_id = fs.team_id
+                              AND c.parent_id IN ('T001', 'T002') AND c.distance > 0)
+                """, BigDecimal.class);
+        var request = teamSales(new SliceRequestDef("team$id", "descendantsOf", List.of("T001", "T002")));
+        assertDecimalEquals(expected, salesTotal(request), "Each matching sale must be counted once");
+    }
+
+    @Test
+    @Order(201)
+    void hierarchyOrDoesNotDuplicateRowsMatchingTheOtherBranch() {
+        // T006 already matches childrenOf(T003). Repeating it in an OR must not affect the sum.
+        var expected = executeQueryForObject("""
+                SELECT SUM(fs.sales_amount) FROM fact_team_sales fs
+                WHERE fs.team_id = 'T006' OR EXISTS (SELECT 1 FROM team_closure c WHERE c.team_id = fs.team_id
+                                                     AND c.parent_id = 'T003' AND c.distance = 1)
+                """, BigDecimal.class);
+        var or = new SliceRequestDef();
+        or.setOr(List.of(new SliceRequestDef("team$id", "childrenOf", "T003"),
+                new SliceRequestDef("team$id", "=", "T006")));
+        assertDecimalEquals(expected, salesTotal(teamSales(or)), "An OR must not multiply matching sales");
+    }
+
+    @Test
+    @Order(202)
+    void repeatingTheSameHierarchyRequestKeepsItsMeaning() {
+        var request = teamSales(new SliceRequestDef("team$id", "childrenOf", "T002"));
+        var expected = executeQueryForObject("""
+                SELECT SUM(fs.sales_amount) FROM fact_team_sales fs
+                WHERE EXISTS (SELECT 1 FROM team_closure c WHERE c.team_id = fs.team_id
+                              AND c.parent_id = 'T002' AND c.distance = 1)
+                """, BigDecimal.class);
+        assertDecimalEquals(expected, salesTotal(request), "First execution");
+        assertDecimalEquals(expected, salesTotal(request), "Reusing childrenOf must not become equality");
+    }
+
     private List<Map<String, Object>> removeTeamClosureSelfLinks() {
         List<Map<String, Object>> selfLinks = jdbcTemplate.queryForList("""
                 SELECT parent_id, team_id, distance

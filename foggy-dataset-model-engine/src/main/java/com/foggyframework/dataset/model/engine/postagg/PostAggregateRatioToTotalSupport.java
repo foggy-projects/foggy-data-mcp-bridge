@@ -1,8 +1,18 @@
 package com.foggyframework.dataset.model.engine.postagg;
 
 import com.foggyframework.core.utils.StringUtils;
+import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
+import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
+import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
+import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
+import com.foggyframework.dataset.model.engine.expression.InlineExpressionParser;
+import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
+import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
+import com.foggyframework.fsscript.parser.spi.Exp;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -20,6 +30,52 @@ public final class PostAggregateRatioToTotalSupport {
             "(?i)^\\s*(?:rank_by|rankBy|rank_desc|rankDesc)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_$]*)\\s*(?:,\\s*desc\\s*)?\\)\\s*$");
 
     private PostAggregateRatioToTotalSupport() {
+    }
+
+    /** Resolve the outer call, including expressions such as SUM(IF(...)). */
+    public static Set<String> selectedAggregateAliases(List<String> columns) {
+        Set<String> aliases = new LinkedHashSet<>();
+        if (columns == null) return aliases;
+        for (String column : columns) {
+            var parsed = InlineExpressionParser.parse(column);
+            if (parsed != null && parsed.hasAlias() && isAggregateExpression(parsed.getExpression(), null)) {
+                aliases.add(parsed.getAlias());
+            }
+        }
+        return aliases;
+    }
+
+    public static Set<String> selectedAggregateAliases(DbQueryRequestDef queryRequest) {
+        Set<String> aliases = selectedAggregateAliases(queryRequest.getColumns());
+        if (queryRequest.getCalculatedFields() != null) {
+            for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
+                if (field != null && StringUtils.isNotEmpty(field.getName())
+                        && isAggregateExpression(field.getExpression(), field.getCompiledExp())) {
+                    aliases.add(field.getName());
+                }
+            }
+        }
+        return aliases;
+    }
+
+    private static boolean isAggregateExpression(String expression, Exp compiled) {
+        if (StringUtils.isEmpty(expression)) return false;
+        if (compiled == null) {
+            int open = expression.indexOf('(');
+            if (open <= 0 || !AllowedFunctions.isAggregateFunction(expression.substring(0, open).trim())) {
+                return false;
+            }
+            compiled = CalculatedFieldService.compileExpression(expression);
+        }
+        if (compiled instanceof SqlExpHolder holder) compiled = holder.getInnerSqlExp();
+        return compiled instanceof SqlFunctionExp call && AllowedFunctions.isAggregateFunction(call.getFunctionName());
+    }
+
+    public static PostAggregateCalculationDef toCalculation(CalculatedFieldDef field, Set<String> aggregateAliases) {
+        // RANK() with an explicit window has its own partition and ordering semantics.
+        if (field.getPartitionBy() != null || field.getWindowOrderBy() != null
+                || StringUtils.isNotEmpty(field.getWindowFrame())) return null;
+        return toCalculation(field.getName(), field.getExpression(), aggregateAliases);
     }
 
     public static PostAggregateCalculationDef toCalculation(String name,

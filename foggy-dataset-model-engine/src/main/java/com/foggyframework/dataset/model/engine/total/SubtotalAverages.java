@@ -27,6 +27,18 @@ public final class SubtotalAverages {
     public void render(JdbcQuery query, TotalDataAggregatePlan plan, SimpleSqlJdbcQueryVisitor visitor) {
         List<DbColumn> original = query.getSelect().getColumns();
         List<DbColumn> projected = new ArrayList<>(original);
+        appendStates(original, projected, plan, visitor.getValues());
+        try {
+            query.getSelect().setColumns(projected);
+            query.accept(visitor);
+        } finally {
+            query.getSelect().setColumns(original);
+        }
+    }
+
+    /** Add the same per-row weights to a plain SELECT or to the base of a result-stage graph. */
+    public void appendStates(List<DbColumn> original, List<DbColumn> projected,
+                             TotalDataAggregatePlan plan, List<Object> params) {
         AggregateStateColumnFactory factory = new AggregateStateColumnFactory();
         for (var state : plan.getStates()) {
             if (state.aggregation() != DbAggregation.AVG) continue;
@@ -36,14 +48,12 @@ public final class SubtotalAverages {
                     && TotalDataAggregatePlanFactory.projectionAggregation(c) == DbAggregation.AVG)) continue;
             states.add(state);
             byField.put(alias, new IdentityHashMap<>());
-            factory.append(projected, state, visitor.getValues());
+            factory.append(projected, state, params);
         }
-        try {
-            query.getSelect().setColumns(projected);
-            query.accept(visitor);
-        } finally {
-            query.getSelect().setColumns(original);
-        }
+    }
+
+    public boolean isWeightAlias(String alias) {
+        return states.stream().anyMatch(s -> alias.equals(s.sumAlias()) || alias.equals(s.countAlias()));
     }
 
     /** Extract before formatting. Row identity survives sorting and changes to visible fields. */

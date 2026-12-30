@@ -118,10 +118,6 @@ public class QueryRequestValidationStep implements DataSetResultStep {
             "isnullandempty", "isnotnullandempty"
     );
 
-    private static final Pattern INLINE_AGG_ALIAS_PATTERN =
-            Pattern.compile(
-                    "(?i)\\b(?:sum|avg|count|countd|count_distinct|min|max|stddev_pop|stddev_samp|var_pop|var_samp)\\s*\\([^)]*\\)\\s+(?:as\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\b");
-
     private static final Pattern IDENT_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_$]*");
 
     private static final Set<String> FORMULA_KEYWORDS =
@@ -426,7 +422,7 @@ public class QueryRequestValidationStep implements DataSetResultStep {
             return;
         }
 
-        Set<String> selectedAggregateAliases = selectedAggregateAliases(queryRequest.getColumns());
+        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
         // Only the window dependency chain may consume selected grouped aliases here.
         Set<String> resultFields = new LinkedHashSet<>();
         for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
@@ -476,7 +472,7 @@ public class QueryRequestValidationStep implements DataSetResultStep {
         if (items == null || items.isEmpty()) {
             return;
         }
-        Set<String> selectedAggregateAliases = selectedAggregateAliases(queryRequest.getColumns());
+        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
         Set<String> seen = new LinkedHashSet<>();
         for (PostAggregateCalculationDef item : items) {
             String name = item.getName();
@@ -549,23 +545,6 @@ public class QueryRequestValidationStep implements DataSetResultStep {
                                 + "' must reference a selected aggregate alias from columns[].");
             }
         }
-    }
-
-    private Set<String> selectedAggregateAliases(List<String> columns) {
-        Set<String> aliases = new LinkedHashSet<>();
-        if (columns == null) {
-            return aliases;
-        }
-        for (String column : columns) {
-            if (column == null) {
-                continue;
-            }
-            Matcher matcher = INLINE_AGG_ALIAS_PATTERN.matcher(column);
-            if (matcher.find()) {
-                aliases.add(matcher.group(1));
-            }
-        }
-        return aliases;
     }
 
     private Set<String> extractFormulaIdentifiers(String expression) {

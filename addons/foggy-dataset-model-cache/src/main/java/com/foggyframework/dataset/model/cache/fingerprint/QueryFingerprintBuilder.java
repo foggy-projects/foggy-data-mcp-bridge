@@ -2,12 +2,15 @@ package com.foggyframework.dataset.model.cache.fingerprint;
 
 import com.foggyframework.dataset.model.def.query.request.CondRequestDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
+import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
+import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -25,10 +28,9 @@ public class QueryFingerprintBuilder {
     /**
      * 非确定性函数列表
      */
-    private static final Set<String> NON_DETERMINISTIC_FUNCTIONS = Set.of(
-            "RAND", "RANDOM", "NOW", "CURRENT_TIMESTAMP", "CURRENT_DATE",
-            "CURRENT_TIME", "UUID", "NEWID", "SYSDATE", "GETDATE"
-    );
+    private static final Pattern NON_DETERMINISTIC_FUNCTION = Pattern.compile(
+            "(?i)\\b(?:(?:RAND|RANDOM|NOW|UUID|NEWID|GETDATE)\\s*\\(|CURRENT_TIMESTAMP\\b"
+                    + "|CURRENT_DATE\\b|CURRENT_TIME\\b|SYSDATE\\b)");
 
     /**
      * 从 ModelResultContext 构建指纹
@@ -66,8 +68,13 @@ public class QueryFingerprintBuilder {
             builder.hasIncompleteSecurityPolicy(true);
         }
 
-        // 提取列
-        builder.columns(extractColumns(request, context));
+        ConditionExtractResult result = extractConditionsFromRequest(request);
+        List<String> columns = new ArrayList<>();
+        if (request.getColumns() != null) columns.addAll(request.getColumns());
+        int selected = columns.size();
+        addCalculationSignatures(request, context, columns, result);
+        Collections.sort(columns);
+        builder.columns(columns).calculatedFieldCount(columns.size() - selected);
 
         // 提取分组
         builder.groupBy(extractGroupBy(request));
@@ -75,12 +82,6 @@ public class QueryFingerprintBuilder {
         // 提取排序
         builder.orderBy(extractOrderBy(request));
 
-        // 计算字段数量
-        if (context.getCalculatedColumns() != null) {
-            builder.calculatedFieldCount(context.getCalculatedColumns().size());
-        }
-
-        ConditionExtractResult result = extractConditionsFromRequest(request);
         if (jdbcQuery != null) {
             ConditionExtractResult jdbc = extractConditionsFromJdbcQuery(jdbcQuery);
             // A generated WHERE/HAVING is a second representation of the request. It is
@@ -102,28 +103,50 @@ public class QueryFingerprintBuilder {
         return builder.build();
     }
 
-    /**
-     * 提取查询列
-     */
-    private List<String> extractColumns(DbQueryRequestDef request, ModelResultContext context) {
-        List<String> columns = new ArrayList<>();
-
-        // 从 request 获取列名
-        if (request.getColumns() != null) {
-            columns.addAll(request.getColumns());
-        }
-
-        // 添加计算字段名
-        if (context.getCalculatedColumns() != null) {
-            for (CalculatedDbColumn calc : context.getCalculatedColumns()) {
-                // 使用计算字段的表达式哈希，因为相同名称可能有不同表达式
-                String calcHash = calc.getName() + ":" + StableCanonicalEncoder.sha256(calc.getDeclare());
-                columns.add(calcHash);
+    /** Use the request definition on both sides of compilation. Bound SQL is not yet
+     * available at lookup and must not become a second identity at write time. */
+    private void addCalculationSignatures(DbQueryRequestDef request, ModelResultContext context,
+                                          List<String> columns, ConditionExtractResult result) {
+        Set<String> declared = new HashSet<>();
+        if (request.getCalculatedFields() != null && !request.getCalculatedFields().isEmpty()) {
+            var aliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(request);
+            for (var field : request.getCalculatedFields()) {
+                declared.add(field.getName());
+                var post = PostAggregateRatioToTotalSupport.toCalculation(field, aliases);
+                if (post != null) {
+                    columns.add(postAggregateSignature(post, result));
+                    continue;
+                }
+                var order = field.getWindowOrderBy() == null ? null : field.getWindowOrderBy().stream()
+                        .map(item -> Arrays.asList(item.getField(), item.getDir())).toList();
+                var definition = Arrays.asList(field.getName(), field.getAlias(), field.getExpression(),
+                        field.getAgg(), field.getDefaultAggregation(), field.getPartitionBy(), order,
+                        field.getWindowFrame(), field.getType(), field.getEmptyDefault(),
+                        field.getOrigin() == null ? null : field.getOrigin().name(), field.getModelExtData());
+                columns.add(nodeSignature("calculation", encodeCanonical(definition, result)));
+                result.hasNonDeterministic |= containsNonDeterministicFunction(field.getExpression());
             }
         }
+        if (request.getPostAggregateCalculations() != null) {
+            for (var post : request.getPostAggregateCalculations()) {
+                columns.add(postAggregateSignature(post, result));
+            }
+        }
+        if (context.getCalculatedColumns() != null) {
+            for (CalculatedDbColumn bound : context.getCalculatedColumns()) {
+                result.hasNonDeterministic |= containsNonDeterministicFunction(bound.getDeclare());
+                // Pre-bound columns supplied without request definitions still need their SQL identity.
+                if (!declared.contains(bound.getName())) {
+                    columns.add(bound.getName() + ":" + StableCanonicalEncoder.sha256(bound.getDeclare()));
+                }
+            }
+        }
+    }
 
-        Collections.sort(columns);
-        return columns;
+    private String postAggregateSignature(PostAggregateCalculationDef post, ConditionExtractResult result) {
+        var definition = Arrays.asList(post.getName(), post.getKind(), post.getMeasure(),
+                post.getScope(), post.getFormat());
+        return nodeSignature("post-aggregate", encodeCanonical(definition, result));
     }
 
     /**
@@ -351,13 +374,7 @@ public class QueryFingerprintBuilder {
         if (sql == null || sql.isEmpty()) {
             return false;
         }
-        String upperSql = sql.toUpperCase(Locale.ROOT);
-        for (String func : NON_DETERMINISTIC_FUNCTIONS) {
-            if (upperSql.contains(func + "(")) {
-                return true;
-            }
-        }
-        return false;
+        return NON_DETERMINISTIC_FUNCTION.matcher(sql).find();
     }
 
     /**

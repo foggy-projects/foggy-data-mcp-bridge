@@ -1,10 +1,12 @@
 package com.foggyframework.dataset.model.cache.fingerprint;
 
 import com.foggyframework.dataset.client.domain.PagingRequest;
+import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.CondRequestDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
+import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
@@ -564,6 +566,38 @@ class QueryFingerprintBuilderTest {
         } finally {
             Locale.setDefault(previous);
         }
+    }
+
+    @Test
+    @Order(18)
+    void lookupDistinguishesExpressionsBeforeCalculatedColumnsAreBound() {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("TestModel");
+        request.setColumns(List.of("id", "amount"));
+        request.setCalculatedFields(List.of(new CalculatedFieldDef("amount", "price * 2")));
+        String first = builder.build(createContext(request)).toCacheKey();
+        request.setCalculatedFields(List.of(new CalculatedFieldDef("amount", "price * 3")));
+        String second = builder.build(createContext(request)).toCacheKey();
+        assertNotNull(first);
+        assertNotNull(second);
+        assertNotEquals(first, second);
+    }
+
+    @Test
+    @Order(19)
+    void lookupDistinguishesPostAggregateKindsWithIdenticalProjections() {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("TestModel");
+        request.setColumns(List.of("warehouse", "SUM(pieces) AS n"));
+        request.setPostAggregateCalculations(List.of(
+                new PostAggregateCalculationDef("stat", "rankByMeasure", "n", "grandTotal", "value")));
+        String first = builder.build(createContext(request)).toCacheKey();
+        request.setPostAggregateCalculations(List.of(
+                new PostAggregateCalculationDef("stat", "cumulativeSum", "n", "grandTotal", "value")));
+        String second = builder.build(createContext(request)).toCacheKey();
+        assertNotNull(first);
+        assertNotNull(second);
+        assertNotEquals(first, second);
     }
 
     private SliceRequestDef condition(String field, Object value) {
