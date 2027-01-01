@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 final class QueryCacheKeyBuilder {
 
-    private static final String KEY_VERSION = "v6";
+    private static final String KEY_VERSION = "v7";
 
     private final QueryFingerprintBuilder fingerprintBuilder;
     private final QueryCacheProperties properties;
@@ -83,6 +83,12 @@ final class QueryCacheKeyBuilder {
             if (authorizationSignature == null) {
                 return null;
             }
+            // Check both the rendered query and the original expressions. Dialects may
+            // translate NOW() into a different spelling before L2 lookup and write.
+            if (QueryFingerprintBuilder.containsNonDeterministicFunction(sql)) return null;
+            var fields = context.getRequest().getParam().getCalculatedFields();
+            if (fields != null && fields.stream().anyMatch(field ->
+                    QueryFingerprintBuilder.containsNonDeterministicFunction(field.getExpression()))) return null;
             Optional<CacheScope> scope = resolveScope(
                     context, modelName, authorizationSignature, CacheLayer.L2);
             Optional<String> encodedParams = StableCanonicalEncoder.encode(params);

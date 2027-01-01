@@ -1,6 +1,8 @@
 package com.foggyframework.dataset.model.engine.expression;
 
+import com.foggyframework.dataset.db.dialect.DbType;
 import com.foggyframework.dataset.db.dialect.FDialect;
+import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,6 +55,17 @@ public final class TotalExpressionNode {
                                              TotalExpressionNode right) {
         return new TotalExpressionNode(Kind.BINARY, operator, null,
                 List.of(orRaw(left, "NULL"), orRaw(right, "NULL")), null);
+    }
+
+    /** The live expression and its totalData reconstruction must use the same arithmetic. */
+    static String renderBinarySql(FDialect dialect, String left, String operator, String right) {
+        if (!"/".equals(operator)) return "(" + left + " " + operator + " " + right + ")";
+        // Two DECIMAL(38,10) operands on SQL Server reduce the quotient to scale 6.
+        // A decimal literal promotes integers while retaining the operands' native precision.
+        if (dialect != null && dialect.getDbType() == DbType.SQLSERVER) {
+            return "(1.0 * (" + left + ") / NULLIF((" + right + "), 0))";
+        }
+        return TotalDataSqlDialect.safeRatio(dialect, left, right);
     }
 
     public static TotalExpressionNode unary(String operator, TotalExpressionNode operand) {
@@ -160,9 +173,9 @@ public final class TotalExpressionNode {
                 String rendered = referenceRenderer.apply(token);
                 yield rendered == null ? fallbackSql : rendered;
             }
-            case BINARY -> "(" + renderChild(0, dialect, referenceRenderer, aggregateRenderer)
-                    + " " + token + " "
-                    + renderChild(1, dialect, referenceRenderer, aggregateRenderer) + ")";
+            case BINARY -> renderBinarySql(dialect,
+                    renderChild(0, dialect, referenceRenderer, aggregateRenderer), token,
+                    renderChild(1, dialect, referenceRenderer, aggregateRenderer));
             case UNARY -> "(" + token + " "
                     + renderChild(0, dialect, referenceRenderer, aggregateRenderer) + ")";
             case FUNCTION -> token + "(" + renderArguments(dialect, referenceRenderer, aggregateRenderer) + ")";

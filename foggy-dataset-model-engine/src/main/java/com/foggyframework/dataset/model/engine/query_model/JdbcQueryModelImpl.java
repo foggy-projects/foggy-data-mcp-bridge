@@ -431,8 +431,8 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
         long startTime = System.currentTimeMillis();
 
         List items;
-        if (form.getLimit() < 0) {
-            // 前端传了小于0的值，意味着不需要查明细
+        if (form.getLimit() <= 0) {
+            // 只请求汇总，避免在不接受 FETCH NEXT 0 的方言上执行明细 SQL。
             items = Collections.EMPTY_LIST;
         } else {
             List<Object> params = execCtx.getParams();
@@ -444,7 +444,7 @@ public class JdbcQueryModelImpl extends QueryModelSupport implements JdbcQueryMo
         long duration = System.currentTimeMillis() - startTime;
         execCtx.setExecutionTimeMs(duration);
 
-        if (sqlLoggingInterceptor != null && form.getLimit() >= 0) {
+        if (sqlLoggingInterceptor != null && form.getLimit() > 0) {
             sqlLoggingInterceptor.logExecutionTime(this.getName(), duration);
         }
 

@@ -5,7 +5,6 @@ import com.foggyframework.core.utils.StringUtils;
 import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.def.query.request.CondRequestDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
-import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
@@ -82,7 +81,7 @@ public final class ResultStagePreparationFactory {
             mainBaseColumns = new ArrayList<>(originalColumns);
             graph = preparePostAggregateResultStageGraph(
                     stagePlan, queryRequest, originalColumns,
-                    postAggregateSlice, dialect);
+                    postAggregateSlice, jdbcQuery.getOrder(), dialect);
         } else {
             List<WindowColumnInfo> windowColumns = identifyWindowColumns(originalColumns);
             for (CalculatedDbColumn calculated : com.foggyframework.dataset.model.engine.stage.QueryStagePlanner
@@ -119,6 +118,16 @@ public final class ResultStagePreparationFactory {
                 CalculatedDbColumn source = sourceCalculatedColumn(info.column, aggregateSourceColumns);
                 return source == null ? info : new WindowColumnInfo(info.originalIndex, source);
             }).toList();
+            // Detail ORDER BY may use columns absent from both SELECT and the window.
+            // Carry them through the CTE as hidden inputs without changing DISTINCT or grouped keys.
+            if (!queryRequest.hasGroupBy() && !jdbcQuery.getSelect().isDistinct() && jdbcQuery.getOrder() != null) {
+                for (var order : jdbcQuery.getOrder().getOrders()) {
+                    DbColumn source = order.getSelectColumn();
+                    if (!isWindowResultColumn(source, windowColumns) && !containsProjectionAlias(mainBaseColumns, source)) {
+                        mainBaseColumns.add(source);
+                    }
+                }
+            }
             graph = prepareWindowResultStageGraph(
                     stagePlan, queryRequest, originalColumns,
                     windowColumns, mainBaseColumns, jdbcQuery.getOrder(), dialect);
@@ -274,6 +283,7 @@ public final class ResultStagePreparationFactory {
             DbQueryRequestDef queryRequest,
             List<DbColumn> originalSelectCols,
             List<SliceRequestDef> postAggregateSlice,
+            JdbcQuery.JdbcOrder boundOrder,
             FDialect dialect) {
         String postAggregateStageId = stageId(
                 stagePlan, QueryStageType.POST_AGGREGATE_STAGE);
@@ -314,13 +324,14 @@ public final class ResultStagePreparationFactory {
 
         List<BoundSqlExpression> finalOrders = new ArrayList<>();
         Set<String> orderedAliases = new LinkedHashSet<>();
-        if (queryRequest.getOrderBy() != null) {
-            for (OrderRequestDef order : queryRequest.getOrderBy()) {
-                if (!finalAliases.contains(order.getField()) || !orderedAliases.add(order.getField())) {
+        if (boundOrder != null) {
+            for (DbQueryOrderColumnImpl order : boundOrder.getOrders()) {
+                String alias = order.getSelectColumn().getAlias();
+                if (!finalAliases.contains(alias) || !orderedAliases.add(alias)) {
                     continue;
                 }
-                String orderSql = OrderBySqlRenderer.render(dialect.quoteIdentifier(order.getField()),
-                        order.getDir() == null ? null : order.getDir().toUpperCase(Locale.ROOT),
+                String orderSql = OrderBySqlRenderer.render(dialect.quoteIdentifier(alias),
+                        order.getOrder() == null ? null : order.getOrder().toUpperCase(Locale.ROOT),
                         order.isNullFirst(), order.isNullLast(), dialect);
                 finalOrders.add(BoundSqlExpression.of(orderSql));
             }

@@ -1836,8 +1836,10 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
                 ? queryResult.getTotal() : null;
 
         // 判断是否有更多数据
-        boolean hasMore = false;
-        if (totalCount != null) {
+        boolean hasMore;
+        if (actualLimit <= 0) {
+            hasMore = false;
+        } else if (totalCount != null) {
             // 有总数时，精确判断
             hasMore = ((long) actualStart + returnedCount) < totalCount;
         } else {
@@ -1855,7 +1857,9 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
         pagination.setRangeDescription(buildRangeDescription(actualStart, returnedCount,actualLimit, totalCount, hasMore));
         response.setPagination(pagination);
 
-        if (returnedCount == 0) {
+        // Zero and negative limits can request just the totals. An empty detail list
+        // in that mode is not evidence of an empty result or an out-of-range page.
+        if (returnedCount == 0 && (actualLimit > 0 || Long.valueOf(0).equals(totalCount))) {
             SemanticQueryResponse.SemanticInfo semantic = new SemanticQueryResponse.SemanticInfo();
             semantic.setEmptyResult(true);
             // An empty noninitial page alone cannot establish that no rows match.
@@ -1907,6 +1911,9 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
      */
     private String buildRangeDescription(int start, int returned,int actualLimit, Long totalCount, boolean hasMore) {
         if (returned == 0) {
+            if (actualLimit <= 0 && !Long.valueOf(0).equals(totalCount)) {
+                return totalCount == null ? "未请求明细" : "未请求明细，共 " + totalCount + " 条";
+            }
             if (start > 0 && (totalCount == null || totalCount > 0)) {
                 return totalCount == null ? "当前页无数据" : "当前页无数据，共 " + totalCount + " 条";
             }

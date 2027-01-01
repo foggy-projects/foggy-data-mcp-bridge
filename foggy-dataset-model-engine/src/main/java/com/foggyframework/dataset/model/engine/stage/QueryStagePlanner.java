@@ -50,7 +50,8 @@ public class QueryStagePlanner {
                 fallbacks.add(derivedFallbackName(dialect));
             }
         }
-        if (hasWindowCalculatedFields && dialect != null && !dialect.supportsWindowFunctions()) {
+        if ((hasWindowCalculatedFields || hasPostAggregateCalculations)
+                && dialect != null && !dialect.supportsWindowFunctions()) {
             unsupported.add("window-functions-unsupported");
         }
         if (hasWindowCalculatedFields && "derived".equals(renderStrategy)) {

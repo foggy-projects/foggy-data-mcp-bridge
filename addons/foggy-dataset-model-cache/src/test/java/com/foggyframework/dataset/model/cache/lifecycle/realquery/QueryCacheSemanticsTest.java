@@ -196,6 +196,20 @@ class QueryCacheSemanticsTest {
         return r;
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void currentTimeMustNotComeFromEitherCacheLayer(boolean l1) {
+        run(calculated("pieces + 1"), 0, 1, l1, !l1);
+        var control = run(calculated("pieces + 1"), 0, 1, l1, !l1).getCacheConfig();
+        assertTrue(l1 ? control.isL1CacheHit() : control.isL2CacheHit());
+
+        for (int i = 0; i < 2; i++) {
+            var query = run(calculated("NOW()"), 0, 1, l1, !l1);
+            assertNotNull(((Map<?, ?>) query.getPagingResult().getItems().get(0)).get("scaled"));
+            assertFalse(query.getCacheConfig().isL1CacheHit());
+            assertFalse(query.getCacheConfig().isL2CacheHit());
+        }
+    }
+
     @Test void l1CanReuseDeterministicCalculatedFields() {
         var cold = run(calculated("pieces * 2"), 0, 10, true, false);
         var same = run(calculated("pieces * 2"), 0, 10, true, false);

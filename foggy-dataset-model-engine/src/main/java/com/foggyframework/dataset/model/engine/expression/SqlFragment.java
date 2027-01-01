@@ -1,5 +1,6 @@
 package com.foggyframework.dataset.model.engine.expression;
 
+import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import lombok.Data;
@@ -124,8 +125,12 @@ public class SqlFragment {
      * @param right    右操作数
      */
     public static SqlFragment binary(SqlFragment left, String operator, SqlFragment right) {
+        return binary(left, operator, right, null);
+    }
+
+    public static SqlFragment binary(SqlFragment left, String operator, SqlFragment right, FDialect dialect) {
         SqlFragment f = new SqlFragment();
-        f.sql = "(" + left.sql + " " + operator + " " + right.sql + ")";
+        f.sql = TotalExpressionNode.renderBinarySql(dialect, left.sql, operator, right.sql);
         f.totalExpression = TotalExpressionNode.binary(
                 left.totalExpression, operator, right.totalExpression);
         f.referencedColumns.addAll(left.referencedColumns);

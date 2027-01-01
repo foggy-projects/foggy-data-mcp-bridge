@@ -97,8 +97,10 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         if (groupedAggregation != null && !ctx.isInsideAggregateFunctionArgument()) {
             fragment.setHasAggregate(true);
             fragment.setAggregationType(groupedAggregation.name());
+            // The groupBy COUNT override counts rows, even when the source column is nullable.
+            String stateInput = groupedAggregation == DbAggregation.COUNT ? "*" : aggregateSourceDeclare;
             fragment.setTotalExpression(TotalExpressionNode.aggregate(
-                    groupedAggregation.name(), BoundSqlExpression.of(aggregateSourceDeclare)));
+                    groupedAggregation.name(), BoundSqlExpression.of(stateInput)));
         }
 
         // 如果是计算字段，需要合并其依赖的列和聚合状态

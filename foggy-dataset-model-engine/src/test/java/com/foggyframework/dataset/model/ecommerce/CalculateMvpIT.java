@@ -127,7 +127,7 @@ class CalculateMvpIT extends EcommerceTestSupport {
         assertTrue(sql.toUpperCase().contains("OVER ()"), "别名占比分母应生成全局窗口: " + sql);
         assertTrue(sql.contains("totalShare"), "应投影 totalShare 别名: " + sql);
         String compactSql = sql.replaceAll("\\s+", " ");
-        assertTrue(compactSql.contains("SUM(t1.sales_amount) / NULLIF"),
+        assertTrue(hasGroupedSalesRatio(compactSql),
                 "裸 totalAmount 应在分组公式中解析为 SUM(t1.sales_amount): " + sql);
         assertTrue(compactSql.contains("SUM(SUM(t1.sales_amount)) OVER ()"),
                 "SUM(totalAmount) 应在 CALCULATE 中解析为窗口聚合总计: " + sql);
@@ -195,7 +195,7 @@ class CalculateMvpIT extends EcommerceTestSupport {
                 .orElseThrow();
         String sql = totalShare.getDeclare();
         String compactSql = sql.replaceAll("\\s+", " ");
-        assertTrue(compactSql.contains("SUM(t1.sales_amount) / NULLIF"),
+        assertTrue(hasGroupedSalesRatio(compactSql),
                 "裸 totalAmount 应解析为分组聚合表达式: " + sql);
         assertTrue(compactSql.contains("SUM(SUM(t1.sales_amount)) OVER ()"),
                 "CALCULATE(SUM(totalAmount)) 应解析为分组窗口总计: " + sql);
@@ -648,5 +648,10 @@ class CalculateMvpIT extends EcommerceTestSupport {
                 .replaceAll("\\b\\w+\\.customer_type\\b", "dim.customer_type")
                 .replaceAll("\\s+", " ")
                 .trim();
+    }
+
+    private static boolean hasGroupedSalesRatio(String sql) {
+        return sql.contains("1.0 * (SUM(t1.sales_amount)) / NULLIF(")
+                || sql.matches(".*CAST\\(\\(SUM\\(t1\\.sales_amount\\)\\) AS [A-Z0-9(),]+\\) / NULLIF\\(.*");
     }
 }

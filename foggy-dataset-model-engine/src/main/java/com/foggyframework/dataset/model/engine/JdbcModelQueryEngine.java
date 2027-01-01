@@ -1843,12 +1843,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                                       CondRequestDef sliceDef, int level, String parentLink,
                                       boolean forceCurrentListCondForAggregate,
                                       boolean aggregateRelationPushdownSafe) {
-        DbColumn jdbcColumn = jdbcQueryModel.findJdbcColumnForCond(sliceDef.getField(), false, true);
-
-        // 如果在模型中找不到，尝试从计算字段中查找
-        if (jdbcColumn == null) {
-            jdbcColumn = findCalculatedColumn(sliceDef.getField());
-        }
+        DbColumn jdbcColumn = conditionColumn(sliceDef.getField(), forceCurrentListCondForAggregate);
 
         if (jdbcColumn == null) {
             throw RX.throwAUserTip(DatasetMessages.queryColumnNotfound(sliceDef.getField(), jdbcQueryModel.findDimension(sliceDef.getField())));
@@ -1952,25 +1947,35 @@ public class JdbcModelQueryEngine implements QueryEngine {
         }
     }
 
+    /** HAVING binds aggregate outputs, including inline aliases that shadow a model column. */
+    private DbColumn conditionColumn(String field, boolean having) {
+        CalculatedDbColumn calculated = findCalculatedColumn(field);
+        if (having && calculated != null && calculated.hasAggregate()) return calculated;
+        DbColumn model = jdbcQueryModel.findJdbcColumnForCond(field, false, true);
+        return model == null ? calculated : model;
+    }
+
     /** Apply the same model aggregation to selected values and explicit HAVING predicates. @since 9.5.5 */
     private DbColumn buildModelMeasureHavingColumn(DbColumn measureColumn, String alias) {
         String declare = measureColumn.getDeclare(null, alias, jdbcQueryModel.getDialect());
         AggregationDbColumn aggregateColumn = buildAggColumn1(
                 measureColumn.getQueryObject(), declare, measureColumn, groupAggregations.resolve(measureColumn));
+        boolean numericCount = aggregateColumn.getAggregation() == DbAggregation.COUNT
+                || aggregateColumn.getAggregation() == DbAggregation.COUNT_DISTINCT;
         return new AggregationDbColumn(
                 aggregateColumn.getQueryObject(),
                 aggregateColumn.getAlias(),
                 aggregateColumn.getDeclare(null, alias, jdbcQueryModel.getDialect()),
-                aggregateColumn.getType(),
+                numericCount ? DbColumnType.BIGINT : aggregateColumn.getType(),
                 aggregateColumn.getAggregation()) {
             @Override
             public ObjectTransFormatter<?> getFormatter() {
-                return measureColumn.getFormatter();
+                return numericCount ? ObjectTransFormatter.NUMBER_TRANSFORMATTERINSTANCE : measureColumn.getFormatter();
             }
 
             @Override
             public ObjectTransFormatter<?> getFormatter(boolean errorIfNull) {
-                return measureColumn.getFormatter(errorIfNull);
+                return numericCount ? getFormatter() : measureColumn.getFormatter(errorIfNull);
             }
         };
     }
@@ -2227,6 +2232,9 @@ public class JdbcModelQueryEngine implements QueryEngine {
             return;
         }
         String field = sliceDef.getField();
+        if (sliceDef._isFieldReference() && isAggregateCondition(sliceDef._getReferencedField())) {
+            field = sliceDef._getReferencedField();
+        }
         if (field != null && isAggregateCondition(field)) {
             throw RX.throwAUserTip("AGGREGATE_MEASURE_IN_SLICE: field '" + field
                     + "' is an aggregate measure. Move this condition from slice to request.having, for example having: [{field:'"
@@ -2295,8 +2303,17 @@ public class JdbcModelQueryEngine implements QueryEngine {
         if (sliceDef == null) {
             return SliceConditionPhase.ROW;
         }
-        if (sliceDef._isExpressionCondition() || sliceDef._isFieldReference()) {
+        if (sliceDef._isExpressionCondition()) {
             return SliceConditionPhase.ROW;
+        }
+        if (sliceDef._isFieldReference()) {
+            boolean leftAggregate = isAggregateCondition(sliceDef.getField());
+            boolean rightAggregate = isAggregateCondition(sliceDef._getReferencedField());
+            if (leftAggregate != rightAggregate) {
+                throw RX.throwAUserTip("MIXED_ROW_AND_AGGREGATE_SLICE: cannot compare a row field and an "
+                        + "aggregate alias in slice. Use having for comparisons between aggregate measures.");
+            }
+            return leftAggregate ? SliceConditionPhase.AGGREGATE : SliceConditionPhase.ROW;
         }
         if (!sliceDef._isLogicalGroup()) {
             String field = sliceDef.getField();
@@ -2395,19 +2412,13 @@ public class JdbcModelQueryEngine implements QueryEngine {
         String op = sliceDef.getOp();
 
         // 解析左侧字段
-        DbColumn leftColumn = jdbcQueryModel.findJdbcColumnForCond(leftFieldName, false, true);
-        if (leftColumn == null) {
-            leftColumn = findCalculatedColumn(leftFieldName);
-        }
+        DbColumn leftColumn = conditionColumn(leftFieldName, having);
         if (leftColumn == null) {
             throw RX.throwAUserTip(DatasetMessages.queryColumnNotfound(leftFieldName, jdbcQueryModel.findDimension(leftFieldName)));
         }
 
         // 解析右侧字段
-        DbColumn rightColumn = jdbcQueryModel.findJdbcColumnForCond(rightFieldName, false, true);
-        if (rightColumn == null) {
-            rightColumn = findCalculatedColumn(rightFieldName);
-        }
+        DbColumn rightColumn = conditionColumn(rightFieldName, having);
         if (rightColumn == null) {
             throw RX.throwAUserTip(DatasetMessages.queryColumnNotfound(rightFieldName, jdbcQueryModel.findDimension(rightFieldName)));
         }
@@ -2547,8 +2558,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         if (fieldName == null) {
             return false;
         }
-        DbColumn column = jdbcQueryModel.findJdbcColumnForCond(fieldName, false, true);
-        return isModelMeasureColumn(column == null ? findCalculatedColumn(fieldName) : column);
+        return isModelMeasureColumn(conditionColumn(fieldName, true));
     }
 
     private boolean isModelMeasureColumn(DbColumn column) {
@@ -2825,6 +2835,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         if (StringUtils.isNotEmpty(cond.getField())) {
             fields.add(cond.getField());
         }
+        if (cond._isFieldReference()) fields.add(cond._getReferencedField());
         if (cond.getOr() != null) {
             for (CondRequestDef item : cond.getOr()) {
                 collectSliceFields(item, fields);
@@ -2900,7 +2911,12 @@ public class JdbcModelQueryEngine implements QueryEngine {
             for (OrderRequestDef order : request.getOrderBy()) {
                 validate(order.getDir());
                 if (deferredNames.contains(order.getField())) {
-                    continue; // The post-aggregate renderer binds this later-stage expression.
+                    // Keep final-stage outputs in the same ordered sequence as bound base projections.
+                    String name = order.getField();
+                    DbColumn output = new AggregationDbColumn(null, name, jdbcQueryModel.getDialect().quoteIdentifier(name),
+                            DbColumnType.NUMBER, DbAggregation.WINDOW);
+                    planner.explicit(name, output, order.getDir(), order.isNullLast(), order.isNullFirst(), true);
+                    continue;
                 }
                 DbColumn source = findCalculatedColumn(order.getField());
                 if (source == null) {

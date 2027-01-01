@@ -370,7 +370,7 @@ public class QueryFingerprintBuilder {
     /**
      * 检查 SQL 片段是否包含非确定性函数
      */
-    private boolean containsNonDeterministicFunction(String sql) {
+    public static boolean containsNonDeterministicFunction(String sql) {
         if (sql == null || sql.isEmpty()) {
             return false;
         }

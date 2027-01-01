@@ -39,8 +39,24 @@ public final class GroupAggregations {
     }
 
     public DbAggregation override(DbColumn column) {
-        DbAggregation agg = column.getName() == null ? null : overrides.get(column.getName());
-        return agg != null || column.getAlias() == null ? agg : overrides.get(column.getAlias());
+        if (overrides.isEmpty()) return null;
+        DbAggregation override = null;
+        // A direct rename preserves the source aggregation. Never follow an arithmetic
+        // expression, an aggregate argument or a window dependency back to its inputs.
+        while (column != null) {
+            DbAggregation agg = column.getName() == null ? null : overrides.get(column.getName());
+            if (agg == null && column.getAlias() != null) agg = overrides.get(column.getAlias());
+            if (agg != null) {
+                if (override != null && override != agg) {
+                    throw RX.throwAUserTip("Conflicting groupBy aggregations for " + column.getName());
+                }
+                override = agg;
+            }
+            if (!(column instanceof CalculatedDbColumn calculated)
+                    || calculated.hasAggregate() || calculated.hasWindow()) break;
+            column = calculated.getSqlFragment().getDirectColumn();
+        }
+        return override;
     }
 
     public DbAggregation resolve(DbColumn column) {
