@@ -267,6 +267,10 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             );
             if (StringUtils.isNotEmpty(fieldDef.getDefaultAggregation()) && !resultStage) {
                 column.setAggregation(DbAggregation.valueOf(fieldDef.getDefaultAggregation()));
+            } else if (fieldDef.getOrigin() == CalculatedFieldDef.Origin.PLAIN_ALIAS
+                    && sqlFragment.getDirectColumn() != null && !resultStage && !sqlFragment.isHasAggregate()) {
+                // A projection rename retains the model operation for grouped rows and detail totals.
+                column.setAggregation(sqlFragment.getDirectColumn().getAggregation());
             }
 
             // Mark the column as needing CTE wrapping if it went through wrapWithWindowClause
@@ -579,13 +583,17 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         if (!groupedQuery && !isSoleSelectedPredefinedCalculatedField(fieldDef)) {
             return false;
         }
-        if (fieldDef.getAgg() != null || StringUtils.isNotEmpty(fieldDef.getDefaultAggregation())
+        if (StringUtils.isNotEmpty(fieldDef.getDefaultAggregation())
                 || fieldDef.getPartitionBy() != null || fieldDef.getWindowOrderBy() != null) {
             return false;
         }
         boolean baseAggregateMeasureRef = false;
         for (String ref : CalculatedFieldService.extractColumnReferences(fieldDef.getExpression())) {
             DbQueryColumn column = context.tryResolveColumn(ref);
+            // Explicit groupBy operations apply to properties and direct aliases too.
+            // SqlColumnRefExp suppresses the lift inside each aggregate argument.
+            if (column != null && groupAggregations.override(column) != null) return true;
+            if (fieldDef.getAgg() != null) continue;
             if (column instanceof CalculatedDbColumn calcColumn
                     && !calcColumn.hasWindow()
                     && calcColumn.getAggregationType() != null) {

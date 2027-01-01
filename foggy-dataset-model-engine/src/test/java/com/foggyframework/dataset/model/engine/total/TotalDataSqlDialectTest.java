@@ -36,11 +36,10 @@ class TotalDataSqlDialectTest {
     }
 
     @Test
-    void sqlServerUsesDecimalWideningOnBothOperands() {
+    void sqlServerPromotesBeforeDivisionWithoutReducingScaleToSix() {
         String sql = TotalDataSqlDialect.renderRatio(
                 FDialect.SQLSERVER_DIALECT, "sum_value", "count_value", DbColumnType.NUMBER);
-        assertTrue(sql.contains("DECIMAL(38,10)"), sql);
-        assertTrue(sql.contains("NULLIF(CAST((count_value) AS DECIMAL(38,10)), 0)"), sql);
+        assertTrue(sql.contains("1.0 * (sum_value) / NULLIF((count_value), 0)"), sql);
     }
 
     @Test

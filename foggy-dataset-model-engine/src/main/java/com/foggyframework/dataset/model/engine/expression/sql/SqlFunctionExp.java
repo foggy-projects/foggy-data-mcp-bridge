@@ -5,6 +5,7 @@ import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
+import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.fsscript.exp.AbstractExp;
 import com.foggyframework.fsscript.exp.DefaultArgExp;
@@ -210,6 +211,17 @@ public class SqlFunctionExp extends AbstractExp<String> {
             f.setHasWindow(true);
             f.setHasAggregate(false);
             return f;
+        }
+
+        if ("AVG".equals(upper) && ctx != null && argFragments.size() == 1) {
+            SqlFragment input = argFragments.get(0);
+            String widened = TotalDataSqlDialect.averageInput(ctx.getDialect(), input.getSql(), input.getInferredType());
+            if (!widened.equals(input.getSql())) {
+                SqlFragment avg = SqlFragment.function(upper, argFragments);
+                avg.setSql("AVG(" + widened + ")");
+                avg.setTotalExpression(TotalExpressionNode.aggregate(upper, BoundSqlExpression.of(widened)));
+                return avg;
+            }
         }
 
         // 尝试方言特定的函数调用构建（处理需要语法重构的函数，如 YEAR→EXTRACT）

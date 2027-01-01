@@ -109,3 +109,48 @@ mvn -B -ntp -pl foggy-dataset-model-engine -am test -DskipITs -Dlogging.level.ro
 使用 `mvn -B -ntp -pl addons/foggy-dataset-model-cache -am test -DskipITs` 验证缓存模块及依赖链。5,104 项中通过 5,102 项，无失败或错误。引擎 4,125 项和缓存模块 142 项全部通过。FSScript 的两项 `classpathStarBundleShouldAllowSiblingImportFromExplodedClasses` 沿用 Windows 跳过条件。
 
 `QueryCacheSemanticsTest` 在 Caffeine 和独立 Redis 7.4.9 上各通过 16 项。新增两项分别只开启 L1 或 L2，以确定性计算的重复命中为对照，检查 `NOW()` 连续请求的实际命中标记。Redis 另通过两项目录与缓存生命周期测试和一项跨 JVM 测试，共 19 项。缓存使用内存 SQLite 数据，与上述五库统计分开。
+
+## 5c0eb920 第二轮审查的十项修复
+
+在基线 `5c0eb920` 上使用同一个四行仓库模型，15 项定向测试在五库共执行 75 次。其中 38 项返回错误结果，21 项 SQL 执行失败，13 项通过，3 项因 MySQL 5.7 不支持窗口函数而跳过。
+
+| 问题 | 处理方式与验收值 |
+|---|---|
+| 1. 比率的分母引用明细列 | 分组公式识别请求指定的聚合，函数参数内保留行值。A 仓 n=3、m=8、n/m=0.375，全量比率 0.25。关闭合计时同样验证分母 |
+| 2. 复合聚合漏分组 | 自动分组单独记录公式包含聚合的事实。多聚合公式加括号、使用命名计算字段或包在 IF 中仍按仓库输出两行 |
+| 3. 窗口隐藏输入改变行数 | 明细窗口直接读取隐藏依赖。按件数倒序排名保留 4 行，排名为 1、1、3、3 |
+| 4. 分区求和提前分组 | 分区或带窗口定义的 SUM 不触发基础层自动分组。去掉 id 后 A 仓仍有 3 行，每行分区总数为 8 |
+| 5. 派生公式拆分分组 | 分组判断读取属性和直接别名上的显式聚合。n+1 在 A 仓等于 9，合计为 13。id 按行计数后加一得到 4 |
+| 6. 改名丢失默认聚合 | 纯别名保留模型的默认聚合。用户显式指定原列或别名为分组键时保留行值。orderPieces 改名后仍按仓库输出 2 行，明细合计 MAX 为 4 |
+| 7. 小计维度次序颠倒 | 按第一分组字段定位展示别名。即使 id 在投影中排在 wh 之前，也只生成 A、B 两条仓库小计 |
+| 8. SQL Server 整数均值截断 | AVG 内部先提升整数输入精度，覆盖显式函数、groupBy 和派生公式。A 仓均值为 8/3 |
+| 9. SQL Server 均值合计精度 | 合并 SUM 和非空 COUNT 时复用普通除法的十进制提升规则。按组重算的合计与直接计算的 11/3 在 1e-9 容差内一致 |
+| 10. 计算列数值参数不一致 | HAVING、窗口和后聚合过滤按投影类型处理标量、列表、区间端点。SQLite 绑定整数或实数，其他方言保留十进制精度。数值 8 和字符串 "8" 的查询结果一致 |
+
+查询缓存键版本由 v7 更新为 v8，防止同一请求读取修复前的结果。旧条目按原过期策略清理。
+
+### 第二轮验证
+
+`QueryEngineFollowupReviewTest` 将 15 条复现固化为回归测试，另补隐藏分区列和排名区间、条件聚合、显式均值与派生值、小数列表过滤、按改名度量分组 5 项。`scripts/field-binding/run_gate.py` 在每个数据库都要求该类执行。MySQL 5.7 的窗口相关用例检查明确的能力错误，支持窗口的四库核对实际查询结果。
+
+全量检查中另外覆盖了以下边界。
+
+- `RuntimeComposeGovernanceIntegrationTest` 确保窗口分区与计算使用内部列名。外层组合查询按公开列名 `categoryOut` 读取，累计值为 30 和 70。
+- `F4ColumnObjectIT` 检查字段对象改名后，按源字段分组仍返回 9 行。语义接口接受已选择字段的原名和普通别名，两种写法都保留显式分组键。
+- `SqlFormulaSupportTest` 补测日期列表的 JDBC 日期转换，并确认非法数值触发包含字段名的 `slice.value` 校验错误。
+
+沿用上轮五库扩展集，每库增加 20 项查询回归。逐库核对 Surefire XML、必跑类和执行数量，四个外部数据库也检查 JDBC 身份。共 2,109 项全部通过，无失败、错误和跳过。
+
+| 数据库 | 通过 |
+|---|---:|
+| SQLite | 638 |
+| MySQL 5.7 | 340 |
+| MySQL 8.0.44 | 387 |
+| PostgreSQL 15 | 387 |
+| SQL Server 2022 | 357 |
+
+另用 SQLite 配置显式选择 `foggy-dataset-model-engine` 测试源码中的全部 41 个 `*IT.java` 类，传入 `-Dv933.expectedDatabase=sqlite`，514 项均通过。独立 Redis 7.4.9 上的 `QueryCacheSemanticsTest`、`QueryCacheLifecycleRealQueryIT` 和 `RedisCrossJvmCacheIT` 共 19 项均通过。各批次存在重叠，分开计数。
+
+在 Windows 上用 Java 17 执行 `mvn -B -ntp -fae verify`，44 个模块全部成功。逐模块核对本次 Surefire XML 与 Maven 汇总，Java 测试共 6,717 项，通过 6,705 项，失败和错误均为 0。引擎模块 4,147 项全部通过。其余模块跳过 12 项，其中 9 项需要符号链接权限，2 项在 Windows 禁用，1 项需要另行配置跨仓库 CLI 图片导出环境。两个控制台的前端测试分别通过 12 项和 38 项。
+
+单独校验本仓库的 `current-main.json` 通过。包含本机相邻 `foggy-runtime-cli` 工作区的版本检查未通过。清单要求 CLI 0.1.22、Launcher 0.1.18、分析技能 0.1.17，本机对应版本为 0.1.26、0.1.24、0.1.18。本次保留原版本声明。

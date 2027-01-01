@@ -214,6 +214,7 @@ public class RuntimeComposeGovernanceIntegrationTest {
                 JsonNode rows=response.at(label.startsWith("native-")?"/data/items":"/data/value/plans");
                 if(label.equals("base-window-definition")) {
                     org.junit.jupiter.api.Assertions.assertEquals(8,rows.size());
+                    org.junit.jupiter.api.Assertions.assertEquals(1,rows.get(1).path("categoryOut").asInt());
                     org.junit.jupiter.api.Assertions.assertEquals(30,rows.get(1).path("running").asInt());
                     org.junit.jupiter.api.Assertions.assertEquals(70,rows.get(3).path("running").asInt());
                 }

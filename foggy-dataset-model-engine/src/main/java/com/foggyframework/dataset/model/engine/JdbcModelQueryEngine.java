@@ -51,6 +51,7 @@ import com.foggyframework.dataset.model.engine.stage.result.ResultStagePreparati
 import com.foggyframework.dataset.model.engine.stage.result.ResultStagePreparationFactory;
 import com.foggyframework.dataset.model.engine.stage.result.ResultStageRenderer;
 import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlan;
+import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 import com.foggyframework.dataset.model.engine.total.SubtotalAverages;
 import com.foggyframework.dataset.model.engine.total.TotalDataAggregatePlanFactory;
 import com.foggyframework.dataset.model.engine.total.AggregateStateColumnFactory;
@@ -532,8 +533,8 @@ public class JdbcModelQueryEngine implements QueryEngine {
             this.resultStagePreparation = resultStagePreparationFactory.build(
                     queryRequest, jdbcQuery, stagePlan, totalDataAggregatePlan,
                     postAggregateSlice, aggregateSourceColumns, resultDialect,
-                    reference -> windowDependencyProjection(
-                            systemBundlesContext, reference), calculatedColumns,
+                    reference -> queryRequest.hasGroupBy()
+                            ? windowDependencyProjection(systemBundlesContext, reference) : reference, calculatedColumns,
                     needsSubtotalWeights(queryRequest, jdbcQuery) ? subtotalAverages : null);
             if (stagePlan.requiresPostAggregateRenderer()) {
                 generateWithPostAggregateWrapping(systemBundlesContext, queryRequest, jdbcQuery, domainTransportInjection, stagePlan);
@@ -1018,14 +1019,17 @@ public class JdbcModelQueryEngine implements QueryEngine {
         List<ResultStagePlan.FinalProjection> projections = new ArrayList<>();
         for (DbColumn column : originalSelectCols) {
             boolean window = isWindowResultColumn(column, windowColumns);
-            String alias = resultOutputAlias(column, windowColumns);
+            // Window expressions use the internal CTE name. Consumers of this query
+            // (including composed queries) reference the model's public alias.
+            String sourceAlias = window ? column.getAlias() : getCteProjectionAlias(column);
+            String outputAlias = StringUtils.isNotEmpty(column.getAlias()) ? column.getAlias() : sourceAlias;
             projections.add(new ResultStagePlan.FinalProjection(
-                    alias,
+                    outputAlias,
                     window
                             ? ResultStagePlan.ColumnRole.RESULT_STAGE_ONLY
                             : ResultStagePlan.ColumnRole.PUBLIC_RESULT,
                     column.getType(),
-                    BoundSqlExpression.of(dialect.quoteIdentifier(alias))));
+                    BoundSqlExpression.of(dialect.quoteIdentifier(sourceAlias))));
         }
         appendSubtotalWeightProjections(projections);
         return projections;
@@ -1053,11 +1057,6 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     "Result-stage SQL visitor started before request preparation");
         }
         return resultStagePreparation;
-    }
-
-    private String resultOutputAlias(DbColumn column, List<WindowColumnInfo> windowColumns) {
-        return isWindowResultColumn(column, windowColumns)
-                ? column.getAlias() : getCteProjectionAlias(column);
     }
 
     private boolean isWindowResultColumn(
@@ -1527,7 +1526,9 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 aggColumn.setDeclare("SUM(" + declare + ")");
                 break;
             case AVG:
-                aggColumn.setDeclare("AVG(" + declare + ")");
+                String input = TotalDataSqlDialect.averageInput(dialect, declare, column.getType());
+                aggregateSourceDeclares.put(aggColumn, input);
+                aggColumn.setDeclare("AVG(" + input + ")");
                 break;
             case COUNT_DISTINCT:
                 aggColumn.setDeclare("COUNT(DISTINCT " + declare + ")");
@@ -1610,7 +1611,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 case AVG:
 //                    aggJdbcQuery.getSelect().select()
                     aggColumn = new AggregationDbColumn(sqlQueryObject, column.getAlias(),
-                            "avg(" + colRef + ")",
+                            "avg(" + TotalDataSqlDialect.averageInput(dialect, colRef, column.getType()) + ")",
                             column.getType(), DbAggregation.AVG);
                     break;
                 case SUM:

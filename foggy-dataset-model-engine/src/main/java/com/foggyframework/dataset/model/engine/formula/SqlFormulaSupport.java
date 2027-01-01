@@ -30,11 +30,11 @@ public abstract class SqlFormulaSupport implements SqlFormula {
             List<?> original = (List<?>) value;
             List<Object> v = new ArrayList<>(original.size());
             for (Object item : original) {
-                v.add(formatValue(sqlColumn, type, item));
+                v.add(formatValue(sqlColumn, type, item, true));
             }
             return buildAndAddListSqlToJdbcCond(listCond, type, sqlColumn, alias, v, link);
         } else {
-            return buildAndAddObjectToJdbcCond(listCond, type, sqlColumn, alias, sqlColumn.isCalculatedField() ? value : formatValue(sqlColumn, type, value), link);
+            return buildAndAddObjectToJdbcCond(listCond, type, sqlColumn, alias, formatValue(sqlColumn, type, value, false), link);
         }
     }
 
@@ -46,7 +46,16 @@ public abstract class SqlFormulaSupport implements SqlFormula {
         }
     }
 
-    private Object formatValue(DbColumn sqlColumn, String type, Object value) {
+    private Object formatValue(DbColumn sqlColumn, String type, Object value, boolean listElement) {
+        if (sqlColumn.isCalculatedField()) {
+            var outputType = ProjectionFilterValues.typeOf(sqlColumn);
+            if (ProjectionFilterValues.isNumeric(outputType)) {
+                return ProjectionFilterValues.bind(DbColumnRenderContext.getDialect(),
+                        outputType, sqlColumn.getName(), type, value);
+            }
+            // Preserve scalar passthrough and the existing list formatter (e.g. JDBC dates).
+            if (!listElement) return value;
+        }
         try {
             return sqlColumn.getFormatter(true).format(value);
         } catch (NumberFormatException | ClassCastException e) {

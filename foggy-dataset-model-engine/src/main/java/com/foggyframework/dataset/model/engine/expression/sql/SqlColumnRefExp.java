@@ -4,6 +4,7 @@ import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
+import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
@@ -86,7 +87,10 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         String aggregateSourceDeclare = sqlDeclare;
         DbAggregation groupedAggregation = resolveGroupedAggregation(ctx, column);
         if (groupedAggregation != null && !ctx.isInsideAggregateFunctionArgument()) {
-            sqlDeclare = buildAggregateSql(ctx, groupedAggregation, sqlDeclare);
+            if (groupedAggregation == DbAggregation.AVG) {
+                aggregateSourceDeclare = TotalDataSqlDialect.averageInput(ctx.getDialect(), sqlDeclare, column.getType());
+            }
+            sqlDeclare = buildAggregateSql(ctx, groupedAggregation, aggregateSourceDeclare);
             if (log.isDebugEnabled()) {
                 log.debug("SqlColumnRefExp.evalValue: aggregated measure ref='{}'", sqlDeclare);
             }
@@ -131,7 +135,10 @@ public class SqlColumnRefExp extends AbstractExp<String> {
                 return null;
             }
             DbAggregation override = ctx.getGroupAggregations().override(column);
-            return override != null ? override : parseAggregation(calcColumn.getAggregationType());
+            if (override != null) return override;
+            DbAggregation declared = parseAggregation(calcColumn.getAggregationType());
+            if (declared != null) return declared;
+            return calcColumn.isMeasure() ? calcColumn.getAggregation() : null;
         }
         DbAggregation override = ctx.getGroupAggregations().override(column);
         if (override != null) return override;

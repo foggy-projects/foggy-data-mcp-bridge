@@ -2444,6 +2444,7 @@ public class SemanticQueryServiceV3Impl implements SemanticQueryServiceV3 {
                     ColumnAliasParts parts = AliasExtractor.extract(col);
                     if (parts.hasAlias()) {
                         columnsSet.add(parts.expression());  // base field name
+                        columnsSet.add(parts.outputName());  // a plain alias is also a selected grouping key
                     }
                 } catch (IllegalArgumentException ignored) {
                     // 解析失败 → 非 alias 列，忽略

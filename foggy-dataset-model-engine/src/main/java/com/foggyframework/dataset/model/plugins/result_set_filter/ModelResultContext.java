@@ -387,8 +387,16 @@ public class ModelResultContext {
      */
     @Data
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class ParsedInlineExpressions {
+        public ParsedInlineExpressions(List<String> columns, List<CalculatedFieldDef> calculatedFields,
+                                       Map<String, InlineExpressionParser.InlineExpression> aliasToExpression,
+                                       Map<String, String> columnAggregations) {
+            this.columns = columns;
+            this.calculatedFields = calculatedFields;
+            this.aliasToExpression = aliasToExpression;
+            this.columnAggregations = columnAggregations;
+        }
+
         /**
          * 转换后的 columns（内联表达式替换为别名）
          */
@@ -413,10 +421,13 @@ public class ModelResultContext {
          *   <li>内联表达式聚合推断（如 totalAmount+2 → SUM）</li>
          *   <li>QueryModel 字段定义（如 formulaDef 字段的 aggregation）</li>
          * </ol>
-         * 只包含有聚合类型的列，不在此 Map 中的列视为非聚合列。
+         * 只包含有确定聚合类型的列。复合聚合表达式可触发分组，但不一定存在单一聚合类型。
          * </p>
          */
         Map<String, String> columnAggregations;
+
+        /** Composite aggregates require grouping even without a single merge operation. */
+        boolean containsAggregateExpression;
 
         /**
          * 是否已预处理
@@ -429,7 +440,7 @@ public class ModelResultContext {
          * 是否存在聚合列
          */
         public boolean hasAggregation() {
-            return columnAggregations != null && !columnAggregations.isEmpty();
+            return containsAggregateExpression || (columnAggregations != null && !columnAggregations.isEmpty());
         }
     }
 

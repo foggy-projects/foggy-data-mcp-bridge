@@ -21,7 +21,8 @@ import java.util.Optional;
  */
 final class QueryCacheKeyBuilder {
 
-    private static final String KEY_VERSION = "v7";
+    // Query fingerprints can be unchanged when the engine corrects grouping or window semantics.
+    private static final String KEY_VERSION = "v8";
 
     private final QueryFingerprintBuilder fingerprintBuilder;
     private final QueryCacheProperties properties;

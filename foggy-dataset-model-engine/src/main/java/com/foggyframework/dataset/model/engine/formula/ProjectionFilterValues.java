@@ -1,0 +1,51 @@
+package com.foggyframework.dataset.model.engine.formula;
+
+import com.foggyframework.core.ex.RX;
+import com.foggyframework.dataset.db.dialect.DbType;
+import com.foggyframework.dataset.db.dialect.FDialect;
+import com.foggyframework.dataset.model.i18n.DatasetMessages;
+import com.foggyframework.dataset.model.spi.DbAggregation;
+import com.foggyframework.dataset.model.spi.DbColumn;
+import com.foggyframework.dataset.model.spi.DbColumnType;
+
+import java.math.BigDecimal;
+
+/** Parameter conversion for calculated outputs with no physical column affinity. */
+public final class ProjectionFilterValues {
+    private ProjectionFilterValues() {}
+
+    public static DbColumnType typeOf(DbColumn column) {
+        DbAggregation aggregation = column.getAggregation();
+        if (aggregation == DbAggregation.COUNT || aggregation == DbAggregation.COUNT_DISTINCT) {
+            return DbColumnType.BIGINT;
+        }
+        if (aggregation == DbAggregation.AVG || aggregation == DbAggregation.SUM) return DbColumnType.NUMBER;
+        return column.getType();
+    }
+
+    static boolean isNumeric(DbColumnType type) {
+        return type == DbColumnType.INTEGER || type == DbColumnType.BIGINT
+                || type == DbColumnType.NUMBER || type == DbColumnType.MONEY;
+    }
+
+    public static Object bind(FDialect dialect, DbColumnType type, String field, String op, Object value) {
+        if (!isNumeric(type)) return value;
+        if (!(value instanceof String) && !(value instanceof BigDecimal)) return value;
+        if ("like".equalsIgnoreCase(op) || "not like".equalsIgnoreCase(op)) return value;
+        try {
+            BigDecimal numeric = value instanceof BigDecimal bd ? bd : new BigDecimal(value.toString().trim());
+            // SQLite JDBC binds BigDecimal as text. An expression has no column affinity
+            // to coerce it back to a number, so bind native integer/real parameters.
+            if (dialect != null && dialect.getDbType() == DbType.SQLITE) {
+                if (numeric.stripTrailingZeros().scale() <= 0) return numeric.longValueExact();
+                double real = numeric.doubleValue();
+                if (!Double.isFinite(real)) throw new ArithmeticException();
+                return real;
+            }
+            return numeric;
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw RX.throwAUserTip(DatasetMessages.validationSliceValueFormatInvalid(
+                    field, op, value.getClass().getSimpleName()));
+        }
+    }
+}

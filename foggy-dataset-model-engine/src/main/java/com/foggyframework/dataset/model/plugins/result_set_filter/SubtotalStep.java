@@ -1,5 +1,6 @@
 package com.foggyframework.dataset.model.plugins.result_set_filter;
 
+import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.engine.JdbcModelQueryEngine;
@@ -124,8 +125,17 @@ public class SubtotalStep implements DataSetResultStep {
                 }
             }
             // Keep the first requested dimension even when SELECT is ordered differently.
+            Map<String, String> renamedDimensions = new HashMap<>();
+            if (request.getCalculatedFields() != null) {
+                for (var field : request.getCalculatedFields()) {
+                    if (field.getOrigin() == CalculatedFieldDef.Origin.PLAIN_ALIAS && grouped.contains(field.getName())) {
+                        renamedDimensions.putIfAbsent(field.getExpression(), field.getName());
+                    }
+                }
+            }
             for (GroupRequestDef group : request.getGroupBy()) {
                 String alias = QueryFieldBindings.outputName(ctx.getQueryModel(), group.getField(), request.getCalculatedFields());
+                if (!grouped.contains(alias)) alias = renamedDimensions.getOrDefault(group.getField(), alias);
                 if (grouped.remove(alias)) dimensions.add(alias);
             }
             dimensions.addAll(grouped);

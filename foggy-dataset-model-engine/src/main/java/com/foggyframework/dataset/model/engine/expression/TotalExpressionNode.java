@@ -1,6 +1,5 @@
 package com.foggyframework.dataset.model.engine.expression;
 
-import com.foggyframework.dataset.db.dialect.DbType;
 import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 
@@ -60,11 +59,6 @@ public final class TotalExpressionNode {
     /** The live expression and its totalData reconstruction must use the same arithmetic. */
     static String renderBinarySql(FDialect dialect, String left, String operator, String right) {
         if (!"/".equals(operator)) return "(" + left + " " + operator + " " + right + ")";
-        // Two DECIMAL(38,10) operands on SQL Server reduce the quotient to scale 6.
-        // A decimal literal promotes integers while retaining the operands' native precision.
-        if (dialect != null && dialect.getDbType() == DbType.SQLSERVER) {
-            return "(1.0 * (" + left + ") / NULLIF((" + right + "), 0))";
-        }
         return TotalDataSqlDialect.safeRatio(dialect, left, right);
     }
 

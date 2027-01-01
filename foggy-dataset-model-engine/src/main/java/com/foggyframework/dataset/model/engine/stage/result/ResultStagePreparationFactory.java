@@ -8,6 +8,7 @@ import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
+import com.foggyframework.dataset.model.engine.formula.ProjectionFilterValues;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.OrderBySqlRenderer;
 import com.foggyframework.dataset.model.engine.stage.QueryStagePlan;
@@ -25,9 +26,11 @@ import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -207,13 +210,13 @@ public final class ResultStagePreparationFactory {
             List<DbColumn> baseColumns,
             JdbcQuery.JdbcOrder savedOrder,
             FDialect dialect) {
-        Set<String> availableAliases = new LinkedHashSet<>();
+        Map<String, DbColumnType> availableAliases = new LinkedHashMap<>();
         for (DbColumn column : originalSelectCols) {
-            availableAliases.add(resultOutputAlias(column, windowColumns));
+            availableAliases.put(resultOutputAlias(column, windowColumns), ProjectionFilterValues.typeOf(column));
         }
 
-        windowColumns.forEach(w -> availableAliases.add(w.column.getAlias()));
-        baseColumns.forEach(c -> availableAliases.add(projectionAlias(c)));
+        windowColumns.forEach(w -> availableAliases.put(w.column.getAlias(), ProjectionFilterValues.typeOf(w.column)));
+        baseColumns.forEach(c -> availableAliases.putIfAbsent(projectionAlias(c), ProjectionFilterValues.typeOf(c)));
         Set<String> produced = baseColumns.stream().map(ResultStagePreparationFactory::projectionAlias)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         for (QueryStagePlan.Stage stage : stagePlan.getStages()) {
@@ -288,9 +291,9 @@ public final class ResultStagePreparationFactory {
         String postAggregateStageId = stageId(
                 stagePlan, QueryStageType.POST_AGGREGATE_STAGE);
         String finalStageId = stageId(stagePlan, QueryStageType.FINAL_STAGE);
-        Set<String> finalAliases = new LinkedHashSet<>();
+        Map<String, DbColumnType> finalAliases = new LinkedHashMap<>();
         for (DbColumn column : originalSelectCols) {
-            finalAliases.add(column.getAlias());
+            finalAliases.put(column.getAlias(), ProjectionFilterValues.typeOf(column));
         }
 
         List<ResultStagePlan.Column> postAggregateColumns = new ArrayList<>();
@@ -304,7 +307,7 @@ public final class ResultStagePreparationFactory {
                     DbColumnType.NUMBER,
                     calc.getMeasure(),
                     BoundSqlExpression.of(buildPostAggregateCalculationSql(calc, measureRef))));
-            finalAliases.add(calc.getName());
+            finalAliases.put(calc.getName(), DbColumnType.NUMBER);
         }
 
         List<BoundSqlExpression> resultFilters = new ArrayList<>();
@@ -327,7 +330,7 @@ public final class ResultStagePreparationFactory {
         if (boundOrder != null) {
             for (DbQueryOrderColumnImpl order : boundOrder.getOrders()) {
                 String alias = order.getSelectColumn().getAlias();
-                if (!finalAliases.contains(alias) || !orderedAliases.add(alias)) {
+                if (!finalAliases.containsKey(alias) || !orderedAliases.add(alias)) {
                     continue;
                 }
                 String orderSql = OrderBySqlRenderer.render(dialect.quoteIdentifier(alias),
@@ -436,7 +439,7 @@ public final class ResultStagePreparationFactory {
     private String buildPostAggregateFilterSql(
             CondRequestDef slice,
             FDialect dialect,
-            Set<String> availableAliases,
+            Map<String, DbColumnType> availableAliases,
             List<Object> params) {
         if (slice._isLogicalGroup()) {
             List<String> parts = new ArrayList<>();
@@ -448,12 +451,13 @@ public final class ResultStagePreparationFactory {
             return "(" + String.join(link, parts) + ")";
         }
         String field = slice.getField();
-        if (!availableAliases.contains(field)) {
+        if (!availableAliases.containsKey(field)) {
             throw RX.throwAUserTip(
                     "POST_AGGREGATE_SLICE_FIELD_NOT_SELECTED: slice field '" + field
                             + "' is not available in the post-aggregate stage.");
         }
         String column = dialect.quoteIdentifier(field);
+        DbColumnType type = availableAliases.get(field);
         String op = slice.getOp() == null ? "=" : slice.getOp().trim().toLowerCase(Locale.ROOT);
         Object value = slice.getValue();
         switch (op) {
@@ -463,7 +467,7 @@ public final class ResultStagePreparationFactory {
                 if (!(value instanceof List<?> values) || values.isEmpty() || values.stream().anyMatch(java.util.Objects::isNull)) {
                     throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires a nonempty list of values.");
                 }
-                params.addAll(values);
+                for (Object item : values) params.add(ProjectionFilterValues.bind(dialect, type, field, op, item));
                 String bindings = String.join(", ", java.util.Collections.nCopies(values.size(), "?"));
                 return column + ("in".equals(op) ? " IN (" : " NOT IN (") + bindings + ")";
             }
@@ -472,7 +476,7 @@ public final class ResultStagePreparationFactory {
                         || bounds.get(0) == null || bounds.get(1) == null) {
                     throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires two bounds.");
                 }
-                params.addAll(bounds);
+                for (Object item : bounds) params.add(ProjectionFilterValues.bind(dialect, type, field, op, item));
                 return "(" + column + (op.startsWith("[") ? " >= ?" : " > ?")
                         + " AND " + column + (op.endsWith("]") ? " <= ?" : " < ?") + ")";
             }
@@ -490,7 +494,7 @@ public final class ResultStagePreparationFactory {
         if (value == null || value instanceof List<?> || value instanceof java.util.Map<?, ?>) {
             throw RX.throwAUserTip("POST_AGGREGATE_SLICE_VALUE_INVALID: " + op + " requires a scalar value.");
         }
-        params.add(value);
+        params.add(ProjectionFilterValues.bind(dialect, type, field, op, value));
         return column + " " + comparison + " ?";
     }
 

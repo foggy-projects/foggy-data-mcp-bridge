@@ -14,6 +14,7 @@ import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlUnaryExp;
 import com.foggyframework.dataset.model.engine.query_model.PredefinedCalculatedFieldInjector;
 import com.foggyframework.dataset.model.engine.query_model.QueryModelSupport;
+import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbDimension;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import com.foggyframework.dataset.model.spi.QueryModel;
@@ -132,7 +133,7 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         }
 
         int autoAliasCounter = 1;
-        boolean hasAnyAggregate = false;
+        Set<String> aggregateExpressions = new HashSet<>();
 
         // 第一遍：解析所有内联表达式，检测是否有聚合函数
         for (String columnDef : columns) {
@@ -178,7 +179,7 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                 calcFieldDef.setExpression(inlineExp.getExpression());
                 if (aggResult.hasAggregate) {
                     calcFieldDef.setAgg(aggResult.aggregationType);
-                    hasAnyAggregate = true;
+                    aggregateExpressions.add(alias);
                 }
 
                 result.getCalculatedFields().add(calcFieldDef);
@@ -211,9 +212,10 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         }
 
         // 第二遍：如果存在聚合表达式，为没有聚合函数的内联表达式自动推断聚合类型
-        if (hasAnyAggregate) {
+        if (!aggregateExpressions.isEmpty()) {
             for (CalculatedFieldDef calcFieldDef : result.getCalculatedFields()) {
-                if (calcFieldDef.getAgg() == null && calcFieldDef.getCompiledExp() != null) {
+                if (!aggregateExpressions.contains(calcFieldDef.getName())
+                        && calcFieldDef.getAgg() == null && calcFieldDef.getCompiledExp() != null) {
                     // 根据 AST 顶层节点类型推断聚合类型
                     String inferredAgg = inferAggregationFromAst(calcFieldDef.getCompiledExp());
                     if (inferredAgg != null) {
@@ -241,6 +243,12 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         List<CalculatedFieldDef> existingCalcFields = queryRequest.getCalculatedFields();
         if (existingCalcFields != null) {
             for (CalculatedFieldDef calcFieldDef : existingCalcFields) {
+                // A SUM with an OVER clause consumes rows produced by the base query.
+                // It does not introduce a GROUP BY in that query.
+                if (calcFieldDef.getPartitionBy() != null || calcFieldDef.getWindowOrderBy() != null
+                        || StringUtils.isNotEmpty(calcFieldDef.getWindowFrame())) {
+                    continue;
+                }
                 // 跳过已识别的（来自内联表达式）
                 if (result.getColumnAggregations().containsKey(calcFieldDef.getName())) {
                     continue;
@@ -256,10 +264,12 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                 } else if (calcFieldDef.getExpression() != null) {
                     // 如果没有显式 agg，通过 AST 分析检测表达式中的聚合函数
                     AggregateAnalysisResult aggResult = analyzeAggregateByAst(calcFieldDef.getExpression(), calcFieldDef);
+                    if (aggResult.hasAggregate) {
+                        aggregateExpressions.add(calcFieldDef.getName());
+                    }
                     if (aggResult.hasAggregate && aggResult.aggregationType != null) {
                         calcFieldDef.setAgg(aggResult.aggregationType);
                         result.getColumnAggregations().put(calcFieldDef.getName(), aggResult.aggregationType);
-                        hasAnyAggregate = true;
                         if (log.isDebugEnabled()) {
                             log.debug("通过 AST 分析识别预定义 calculatedField 聚合列: '{}' -> agg='{}'",
                                     calcFieldDef.getName(), aggResult.aggregationType);
@@ -274,8 +284,14 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         // 这样可以避免隐式聚合行为，使查询逻辑更加明确
 
         // 4. 验证混合聚合查询：如果查询中包含聚合表达式，所有度量字段必须显式指定聚合函数
-        if (hasAnyAggregate && queryModel != null) {
-            validateMixedAggregation(result, queryModel);
+        result.setContainsAggregateExpression(!aggregateExpressions.isEmpty());
+        if (!aggregateExpressions.isEmpty() && queryModel != null) {
+            if (queryRequest.getGroupBy() != null) {
+                for (var group : queryRequest.getGroupBy()) {
+                    if (StringUtils.isNotEmpty(group.getAgg())) aggregateExpressions.add(group.getField());
+                }
+            }
+            validateMixedAggregation(result, queryModel, aggregateExpressions);
         }
 
         return result;
@@ -325,13 +341,14 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
      */
     private void validateMixedAggregation(
             ModelResultContext.ParsedInlineExpressions result,
-            QueryModel queryModel) {
+            QueryModel queryModel,
+            Set<String> aggregateExpressions) {
 
         List<String> unaggregatedMeasures = new ArrayList<>();
 
         for (String columnName : result.getColumns()) {
             // 跳过已识别的聚合列
-            if (result.getColumnAggregations().containsKey(columnName)) {
+            if (aggregateExpressions.contains(columnName) || result.getColumnAggregations().containsKey(columnName)) {
                 continue;
             }
 
@@ -765,6 +782,14 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         synth.setName(aliasName);
         synth.setExpression(baseField);
         synth.setOrigin(CalculatedFieldDef.Origin.PLAIN_ALIAS);
+
+        // Capture user-selected grouping keys before AutoGroupBy adds the projected aliases.
+        // Explicit keys retain their row values even when the model defaults to SUM or MAX.
+        if (queryRequest.getGroupBy() != null && queryRequest.getGroupBy().stream().anyMatch(group ->
+                (baseField.equals(group.getField()) || aliasName.equals(group.getField()))
+                        && (group.getAgg() == null || group.getAgg().isBlank()))) {
+            synth.setDefaultAggregation(DbAggregation.NONE.name());
+        }
 
         // 元数据继承（spec §3.1.2）：从 base 列拷贝 caption / description；
         // type / formatter 由 SqlFragment.inferColumnType 推断链路自动继承，无需显式拷贝。
