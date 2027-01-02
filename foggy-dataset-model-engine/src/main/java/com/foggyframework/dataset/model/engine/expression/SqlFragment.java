@@ -34,6 +34,7 @@ public class SqlFragment {
     /** Direct uses outside aggregate arguments and implicit lifts. JOIN dependencies stay transitive. */
     private List<DbQueryColumn> scalarInputs = List.of();
     private String sourcePath;
+    private boolean constant;
     private CalculateExpressionAnalyzer.Value calculateValue = CalculateExpressionAnalyzer.Value.NONE;
 
     public void setSql(String sql) {

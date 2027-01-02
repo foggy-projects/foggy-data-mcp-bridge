@@ -167,4 +167,96 @@ class GroupedProjectionConsistencyTest extends EcommerceTestSupport {
             }
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void constantsKeepTheirValuesWithEitherSelectOrder(boolean total) {
+        for (String literal : List.of("3", "10", "5+5", "ABS(-3)", "'v'", "null")) {
+            for (boolean swapped : List.of(false, true)) {
+                var columns = swapped ? List.of("warehouse", "n", "c") : List.of("warehouse", "c", "n");
+                var request = query(total, columns, new CalculatedFieldDef("c", literal), sum());
+                request.setGroupBy(null);
+                var result = execute(request);
+                assertEquals(List.of(4, 8), numbers(result, "n"));
+                for (var row : result.getItems()) {
+                    assertTrue(row.containsKey("c"));
+                    Object value = row.get("c");
+                    switch (literal) {
+                        case "'v'" -> assertEquals("v", value);
+                        case "null" -> assertNull(value);
+                        case "3", "ABS(-3)" -> assertEquals(3, assertInstanceOf(Number.class, value).intValue());
+                        default -> assertEquals(10, assertInstanceOf(Number.class, value).intValue());
+                    }
+                }
+                if (total) {
+                    assertEquals(2L, result.getTotal());
+                    var totals = (java.util.Map<?, ?>) result.getTotalData();
+                    assertEquals(12, assertInstanceOf(Number.class, totals.get("n")).intValue());
+                    assertTrue(totals.containsKey("c"), "totalData must retain the constant projection");
+                    assertNull(totals.get("c"));
+                }
+            }
+        }
+    }
+
+    @Test void constantAliasDoesNotBecomeACalculatePartition() {
+        var request = query(false, List.of("warehouse", "c", "s"), new CalculatedFieldDef("base", "2"),
+                new CalculatedFieldDef("c", "base+1"), new CalculatedFieldDef("s", GLOBAL));
+        request.setGroupBy(List.of(new GroupByItem("warehouse", null), new GroupByItem("c", null)));
+        if (!supportsWindowFunctions()) {
+            rejects(request, "CALCULATE_WINDOW_UNSUPPORTED");
+            return;
+        }
+        var result = execute(request);
+        assertEquals(List.of(3, 3), numbers(result, "c"));
+        assertEquals(List.of(12, 12), numbers(result, "s"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void groupingOnlyByAConstantPreservesEmptyInput(boolean total) {
+        for (int threshold : List.of(1, 99)) {
+            var request = query(total, List.of("c", "n"), new CalculatedFieldDef("c", "10"), sum());
+            request.setGroupBy(List.of(new GroupByItem("c", null)));
+            var filter = new SemanticQueryRequest.SliceItem();
+            filter.setField("id");
+            filter.setOp(">");
+            filter.setValue(threshold);
+            request.setSlice(List.of(filter));
+            var result = execute(request);
+            assertEquals(threshold == 1 ? List.of(10) : List.of(), numbers(result, "n"));
+            assertEquals(threshold == 1 ? 1 : 0, result.getItems().size());
+            if (total) assertEquals((long) result.getItems().size(), result.getTotal());
+        }
+    }
+
+    @Test void sqlPreviewAndExecutionReportTheSameBindingFailure() {
+        for (String formula : List.of("n+id", "SUM(n)")) {
+            var columns = List.of("warehouse", "v");
+            var preview = assertThrows(RuntimeException.class, () -> service.generateSql("RowFormulaMeasurementQuery",
+                    query(false, columns, sum(), new CalculatedFieldDef("v", formula)), SemanticRequestContext.empty()));
+            var execution = assertThrows(RuntimeException.class, () -> execute(
+                    query(false, columns, sum(), new CalculatedFieldDef("v", formula))));
+            var first = QueryCalculationException.find(preview);
+            var second = QueryCalculationException.find(execution);
+            assertNotNull(first, preview::getMessage);
+            assertNotNull(second, execution::getMessage);
+            assertEquals(first.getCode(), second.getCode());
+            assertEquals(first.getPath(), second.getPath());
+            assertEquals("v", first.getField());
+        }
+    }
+
+    @Test void explicitlyAggregatedConstantsStillCountRows() {
+        var field = new CalculatedFieldDef("c", "3");
+        field.setAgg("SUM");
+        var result = execute(query(false, List.of("warehouse", "c"), field));
+        assertEquals(List.of(3, 9), numbers(result, "c"));
+    }
+
+    @Test void groupingOnlyAConstantWithoutMetricsStillDeduplicates() {
+        var request = query(false, List.of("c"), new CalculatedFieldDef("c", "3"));
+        request.setGroupBy(List.of(new GroupByItem("c", null)));
+        assertEquals(List.of(3), numbers(execute(request), "c"));
+    }
 }

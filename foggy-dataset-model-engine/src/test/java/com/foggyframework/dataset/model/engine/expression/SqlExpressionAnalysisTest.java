@@ -86,4 +86,15 @@ class SqlExpressionAnalysisTest {
         assertEquals(Set.of("m"), PostAggregateRatioToTotalSupport.selectedAggregateAliases(request));
         assertEquals(Set.of("y"), SqlExpressionAnalysis.analyze(CalculatedFieldService.compiledExpression(field)).columns());
     }
+
+    @Test void constantProofExcludesVolatileAndAggregateCallsEvenWithoutColumnReferences() {
+        for (String expression : List.of("3", "null", "'hi'", "ABS(-3)+2", "NULLIF(1,1)")) {
+            assertTrue(SqlExpressionAnalysis.isConstant(CalculatedFieldService.compileExpression(expression),
+                    java.util.Map.of()), expression);
+        }
+        for (String expression : List.of("NOW()", "SUM(1)", "ROW_NUMBER()", "x+3", "ABS(x)")) {
+            assertFalse(SqlExpressionAnalysis.isConstant(CalculatedFieldService.compileExpression(expression),
+                    java.util.Map.of()), expression);
+        }
+    }
 }

@@ -407,4 +407,56 @@ class QueryCacheSemanticsTest {
             assertEquals(i > 0, result.getCacheConfig().isL1CacheHit());
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void constantGroupingWorksOnColdAndWarmProjections(boolean l1) {
+        for (boolean swapped : List.of(false, true)) {
+            Supplier<DbQueryRequestDef> query = () -> {
+                var r = swapped ? request("warehouse", "n", "c") : request("warehouse", "c", "n");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("c", "3"),
+                        new CalculatedFieldDef("n", "SUM(weight)"))));
+                return r;
+            };
+            var control = run(query.get(), 0, 10, false, false).getPagingResult();
+            assertEquals(2L, control.getTotal());
+            assertTrue(((Map<?, ?>) control.getTotalData()).containsKey("c"));
+            for (Object item : control.getItems()) {
+                assertEquals(3, ((Number) ((Map<?, ?>) item).get("c")).intValue());
+            }
+            var first = run(query.get(), 0, 10, l1, !l1);
+            var warm = run(query.get(), 0, 10, l1, !l1);
+            for (var result : List.of(first, warm)) {
+                assertEquals(control.getItems(), result.getPagingResult().getItems());
+                assertEquals(control.getTotalData(), result.getPagingResult().getTotalData());
+            }
+            assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cachedGroupedResultCannotMaskAnInvalidInput(boolean l1) {
+        for (String expression : List.of("SUM(weight)+id", "SUM(SUM(weight))")) {
+            Supplier<DbQueryRequestDef> query = () -> {
+                var r = request("warehouse", "n");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("n", expression))));
+                return r;
+            };
+            var valid = query.get();
+            valid.getCalculatedFields().get(0).setExpression("SUM(weight)");
+            run(valid, 0, 10, l1, !l1);
+            for (boolean enabled : List.of(false, true, true)) {
+                var error = assertThrows(RuntimeException.class, () -> run(query.get(), 0, 10, enabled && l1, enabled && !l1));
+                String code = expression.contains("id") ? "UNGROUPED_COLUMN" : "ILLEGAL_DOUBLE_AGGREGATION";
+                assertTrue(error.getMessage().contains(code), error::getMessage);
+            }
+        }
+    }
 }

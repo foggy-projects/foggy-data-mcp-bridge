@@ -1,12 +1,15 @@
 package com.foggyframework.dataset.model.engine.expression;
 
 import com.foggyframework.dataset.model.engine.expression.sql.*;
+import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
+import com.foggyframework.fsscript.exp.NullExp;
 import com.foggyframework.fsscript.parser.spi.Exp;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -14,6 +17,25 @@ import java.util.Set;
  * Occurrences stay in traversal order, so SUM(x) / x retains both uses of x.
  */
 public final class SqlExpressionAnalysis {
+    private static final Set<String> CONSTANT_FUNCTIONS = Set.of(
+            "ABS", "ROUND", "FLOOR", "CEIL", "CEILING", "COALESCE", "NULLIF", "LOWER", "UPPER", "TRIM");
+
+    /** Prove invariance without evaluating or rewriting SQL. Zero references alone also describes NOW(). */
+    static boolean isConstant(Exp exp, Map<String, CalculatedDbColumn> columns) {
+        Exp node = unwrap(exp);
+        if (node instanceof SqlLiteralExp || node instanceof NullExp) return true;
+        if (node instanceof SqlColumnRefExp ref) {
+            var bound = columns.get(ref.getColumnName());
+            return bound != null && bound.getSqlFragment().isConstant();
+        }
+        if (node instanceof SqlUnaryExp unary) return isConstant(unary.getOperand(), columns);
+        if (node instanceof SqlBinaryExp binary) {
+            return isConstant(binary.getLeft(), columns) && isConstant(binary.getRight(), columns);
+        }
+        return node instanceof SqlFunctionExp call && CONSTANT_FUNCTIONS.contains(call.getFunctionName().toUpperCase(Locale.ROOT))
+                && !call.getArgs().isEmpty() && call.getArgs().stream().allMatch(arg -> isConstant(arg, columns));
+    }
+
     public record ColumnUse(String name, boolean aggregateArgument) {}
 
     private final List<ColumnUse> uses = new ArrayList<>();

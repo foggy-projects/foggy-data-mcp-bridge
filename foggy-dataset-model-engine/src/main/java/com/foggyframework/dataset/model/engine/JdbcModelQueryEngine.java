@@ -469,6 +469,15 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 jdbcQuery.getSelect().getColumns(), queryRequest.hasGroupBy());
         if (queryRequest.hasGroupBy()) {
             GroupedProjectionValidator.validate(projections, groupAggregations);
+            // Omitting the last constant key must not turn empty input into a single global row.
+            if (projections.stream().anyMatch(p -> p.stage() == ProjectionBinding.Stage.CONSTANT)
+                    && projections.stream().noneMatch(p -> p.stage() == ProjectionBinding.Stage.GROUP_KEY)) {
+                if (projections.stream().anyMatch(p -> p.stage() == ProjectionBinding.Stage.AGGREGATE)) {
+                    jdbcQuery.getHaving().addRawSql("AND", "COUNT(*) > 0");
+                } else {
+                    jdbcQuery.getSelect().setDistinct(true);
+                }
+            }
             for (int idx = 0; idx < projections.size(); idx++) {
                 ProjectionBinding projection = projections.get(idx);
                 DbColumn column = projection.column();
@@ -479,8 +488,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
                                 jdbcQueryModel.getAlias(column.getQueryObject()), jdbcQueryModel.getDialect());
                 DbAggregation op = projection.window() ? DbAggregation.WINDOW : projection.operation();
                 AggregationDbColumn output = buildAggColumn1(column.getQueryObject(), declare, column, op);
-                // JdbcGroupBy also tracks ordinary measures. Calculated scalars enter only as keys.
-                if (!calculated || projection.stage() == ProjectionBinding.Stage.GROUP_KEY) {
+                // JdbcGroupBy also keeps projections for optimized totals. A constant still
+                // needs its public NULL slot, but must never render as a GROUP BY ordinal.
+                if (projection.stage() == ProjectionBinding.Stage.CONSTANT) output.setGroupByName(null);
+                if (!calculated || projection.stage() == ProjectionBinding.Stage.GROUP_KEY
+                        || projection.stage() == ProjectionBinding.Stage.CONSTANT) {
                     jdbcQuery.addGroupBy(output, column);
                 }
                 jdbcQuery.getSelect().getColumns().set(idx, output);

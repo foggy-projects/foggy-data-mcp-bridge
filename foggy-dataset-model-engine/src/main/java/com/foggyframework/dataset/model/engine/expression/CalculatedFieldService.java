@@ -430,6 +430,7 @@ public final class CalculatedFieldService {
         wrapped.getReferencedColumns().addAll(sqlFragment.getReferencedColumns());
         wrapped.setHasAggregate(hasAggregate);
         wrapped.setHasWindow(hasWindow);
+        wrapped.setConstant(sqlFragment.isConstant() && !hasAggregate && !hasWindow);
         wrapped.setAggregationType(aggregationType);
         TotalExpressionNode expression = sqlFragment.getTotalExpression();
         if (!sqlFragment.isHasAggregate() && !sqlFragment.isHasWindow()
@@ -573,6 +574,11 @@ public final class CalculatedFieldService {
      * @return SQL 片段
      */
     static SqlFragment evaluateExpression(Exp exp, SqlExpContext context, ApplicationContext appCtx) {
+        if (SqlExpressionAnalysis.unwrap(exp) instanceof com.foggyframework.fsscript.exp.NullExp) {
+            var literal = SqlFragment.ofLiteral("NULL");
+            literal.setConstant(true);
+            return literal;
+        }
         ExpEvaluator evaluator = DefaultExpEvaluator.newInstance(appCtx);
         evaluator.setVar(SqlExpContext.CONTEXT_KEY, context);
 
@@ -583,8 +589,10 @@ public final class CalculatedFieldService {
                     result != null ? result.getClass().getName() : "null", result);
         }
 
-        if (result instanceof SqlFragment) {
-            return (SqlFragment) result;
+        if (result instanceof SqlFragment fragment) {
+            fragment.setConstant(!fragment.isHasAggregate() && !fragment.isHasWindow()
+                    && SqlExpressionAnalysis.isConstant(exp, context.getCalculatedColumns()));
+            return fragment;
         }
 
         // 如果结果是字符串，可能是因为解析器返回了原始表达式字符串

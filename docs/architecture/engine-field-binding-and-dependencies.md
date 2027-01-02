@@ -72,12 +72,28 @@ Pivot 的主查询和辅助汇总通过 `MetricAdditivityAnalyzer` 显式指定�
 
 `GroupAggregations` 在编译公式前读取请求意图。`ProjectionBinding` 再按每次引用或选择绑定列、
 直接来源和本次操作。两个投影即使指向同一个模型列，也有各自的操作和输出名。绑定仅在请求内使用，
-不写回共享模型列。明细选择保留行值，分组选择区分实际键、待聚合列、已聚合公式和窗口。
+不写回共享模型列。明细选择保留行值，分组选择区分实际键、常量、待聚合列、已聚合公式和窗口。
 ORDER BY 沿已选投影与生成列的位置关系追踪别名，内部引用不因此获得对外输出名。
 
 例如 `orderPieces` 默认取 MAX，选择 `orderPieces AS n` 时，若在原名上指定 SUM，直接改名
 继承 SUM。若只在 n 上指定 SUM，公式和 HAVING 中的原名仍取 MAX。另选同源的 m 时，m 的操作
 不受 n 影响。聚合参数内外按各自出现的位置绑定，COUNT 行数和 COUNT(列) 的非空计数仍有区别。
+
+`SqlFragment.scalarInputs` 记录本层标量运算直接读取的列。进入聚合参数的引用和已被提升到聚合
+操作的引用都已消费。JOIN 规划仍使用包含传递依赖的 `referencedColumns`。结果窗口读取前一级
+输出符号，其参数、分区及排序列都要检查。JDBC 包装投影之前，`GroupedProjectionValidator`
+按真实键的来源核对这些引用。比如只按仓库分组时，`SUM(orderPieces)+id` 和 `LAG(id)`
+都报告 `UNGROUPED_COLUMN`，并给出依赖路径。将 id 作为键或在公式里显式使用 MAX(id) 均可。
+
+同一层的聚合参数读取行值。若引用已聚合的计算字段且没有可回退的同名模型列，或在聚合参数内
+再次调用聚合，则报告 `ILLEGAL_DOUBLE_AGGREGATION`。行级字段的聚合提示不会把行表达式
+变成已计算的聚合。`CalculateExpressionAnalyzer` 沿已绑定别名传递 CALCULATE 来源和
+`NULLIF(...,0)` 保护状态，区分同层的表达式展开与跨层的窗口输入。
+
+`ProjectionBinding.Stage.CONSTANT` 仅用于能证明为常量且没有聚合操作的分组投影。字面量、
+由常量组成的算术表达式及少量确定性函数保留 SELECT 原式，从分组和 CALCULATE 分区中省略。
+零引用的函数如 NOW() 不自动归入常量。唯一的键是常量时，带指标的查询通过
+`HAVING COUNT(*) > 0` 保留空输入的零行结果，只有常量投影时使用 DISTINCT。
 
 处理 `CALCULATE(SUM(...), REMOVE(...))` 时，先按依赖顺序编译普通投影，再编译 CALCULATE
 和使用其结果的公式。对每个实际选择的列，只有分组键参与 REMOVE 校验和窗口分区。用户显式

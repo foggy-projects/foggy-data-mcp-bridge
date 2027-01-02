@@ -14,7 +14,7 @@ import java.util.Locale;
  */
 public final class ProjectionBinding {
     public enum Use { DETAIL_SELECT, GROUPED_SELECT, REFERENCE }
-    public enum Stage { ROW, GROUP_KEY, AGGREGATE, WINDOW }
+    public enum Stage { ROW, GROUP_KEY, CONSTANT, AGGREGATE, WINDOW }
 
     private final DbColumn column;
     private final DbColumn source;
@@ -69,7 +69,9 @@ public final class ProjectionBinding {
         if (use == Use.DETAIL_SELECT) return Stage.ROW;
         DbAggregation op = operation();
         if (op == DbAggregation.WINDOW) return Stage.WINDOW;
-        return op == null || op == DbAggregation.NONE ? Stage.GROUP_KEY : Stage.AGGREGATE;
+        if (op != null && op != DbAggregation.NONE) return Stage.AGGREGATE;
+        return column instanceof CalculatedDbColumn calc && calc.getSqlFragment().isConstant()
+                ? Stage.CONSTANT : Stage.GROUP_KEY;
     }
 
     public DbColumnType outputType() {
