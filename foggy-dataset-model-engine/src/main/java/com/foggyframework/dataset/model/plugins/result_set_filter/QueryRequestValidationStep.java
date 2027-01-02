@@ -389,8 +389,9 @@ public class QueryRequestValidationStep implements DataSetResultStep {
             return;
         }
 
-        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
-        if (selectedAggregateAliases.isEmpty()) return;
+        Set<String> inlineAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
+        if (inlineAliases.isEmpty()) return;
+        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest);
 
         // Analyze each scalar once. Only real references propagate window-result dependencies.
         Set<String> resultFields = new LinkedHashSet<>();
@@ -434,7 +435,9 @@ public class QueryRequestValidationStep implements DataSetResultStep {
             String alias = entry.getKey();
             if (resultFields.contains(alias)) continue;
             Set<String> matchedAliases = new LinkedHashSet<>(entry.getValue());
-            matchedAliases.retainAll(selectedAggregateAliases);
+            // Named formulas can depend on each other at the same stage. This restriction
+            // applies only to an inline aggregate that has not yet been normalized.
+            matchedAliases.retainAll(inlineAliases);
             if (!matchedAliases.isEmpty()) {
                 throw RX.throwAUserTip(
                         "POST_AGGREGATE_CALCULATED_FIELD_UNSUPPORTED: query_model calculatedFields"
@@ -460,7 +463,7 @@ public class QueryRequestValidationStep implements DataSetResultStep {
         if (items == null || items.isEmpty()) {
             return;
         }
-        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
+        Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest);
         Set<String> seen = new LinkedHashSet<>();
         for (PostAggregateCalculationDef item : items) {
             String name = item.getName();

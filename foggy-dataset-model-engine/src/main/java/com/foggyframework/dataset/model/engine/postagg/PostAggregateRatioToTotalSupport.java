@@ -56,9 +56,12 @@ public final class PostAggregateRatioToTotalSupport {
 
     public static Set<String> selectedAggregateAliases(DbQueryRequestDef queryRequest) {
         Set<String> aliases = selectedAggregateAliases(queryRequest.getColumns());
-        if (queryRequest.getCalculatedFields() != null) {
+        if (queryRequest.getColumns() != null && queryRequest.getCalculatedFields() != null) {
+            // A declaration may be used inside another expression without being projected.
+            Set<String> selected = new LinkedHashSet<>(queryRequest.getColumns());
             for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
                 if (field != null && StringUtils.isNotEmpty(field.getName())
+                        && selected.contains(field.getName())
                         && !hasWindowClause(field)
                         && isAggregateExpression(field.getExpression(), field.getCompiledExp())) {
                     aliases.add(field.getName());

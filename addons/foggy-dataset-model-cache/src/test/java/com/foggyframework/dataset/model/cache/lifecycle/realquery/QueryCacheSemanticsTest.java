@@ -558,6 +558,34 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void postAggregateAliasesStayBoundAcrossCacheHits(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (String alias : List.of("z", "other")) {
+                var r = request("warehouse", "n");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                var n = new CalculatedFieldDef("n", "SUM(id)");
+                n.setAlias(alias);
+                r.setCalculatedFields(List.of(n));
+                r.setPostAggregateCalculations(List.of(
+                        new PostAggregateCalculationDef("v", "ratioToTotal", "n", "grandTotal", "ratio")));
+                var result = run(r, 0, 10, l1, !l1);
+                assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                var page = result.getPagingResult();
+                assertEquals(2L, page.getTotal());
+                for (Object item : page.getItems()) {
+                    var row = (Map<?, ?>) item;
+                    int expected = "A".equals(row.get("warehouse")) ? 7 : 3;
+                    assertEquals(expected, ((Number) row.get(alias)).intValue());
+                    assertEquals(expected / 10d, ((Number) row.get("v")).doubleValue(), .0001);
+                    assertFalse(row.containsKey("n"));
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void cachedGroupCannotMaskInvalidHiddenConsumers(boolean l1) {
         for (int round = 0; round < 2; round++) {
             for (String consumer : List.of("none", "having", "postSlice", "order")) {

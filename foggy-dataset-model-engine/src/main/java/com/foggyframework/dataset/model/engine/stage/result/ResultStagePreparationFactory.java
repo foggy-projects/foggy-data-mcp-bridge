@@ -151,7 +151,7 @@ public final class ResultStagePreparationFactory {
                 .filter(column -> graph.stages().stream()
                         .flatMap(stage -> stage.computedColumns().stream())
                         .noneMatch(computed -> computed.alias().equals(column.getAlias())))
-                .map(ResultStagePreparationFactory::projectionAlias)
+                .map(column -> baseOutputAlias(graph, column))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         List<DbColumn> totalBaseColumns = new ArrayList<>(mainBaseColumns);
@@ -189,7 +189,7 @@ public final class ResultStagePreparationFactory {
         String finalStageId = stageId(graph.diagnostics(), QueryStageType.FINAL_STAGE);
         List<ResultStagePreparation.Projection> projections = new ArrayList<>();
         for (DbColumn source : sourceColumns) {
-            String alias = projectionAlias(source);
+            String alias = baseOutputAlias(graph, source);
             boolean aggregateState = alias.toLowerCase(Locale.ROOT).startsWith("__foggy_");
             boolean publicResult = publicAliases.contains(alias);
             ResultStagePlan.ColumnRole role = aggregateState
@@ -295,13 +295,23 @@ public final class ResultStagePreparationFactory {
                 stagePlan, QueryStageType.POST_AGGREGATE_STAGE);
         String finalStageId = stageId(stagePlan, QueryStageType.FINAL_STAGE);
         Map<String, DbColumnType> finalAliases = new LinkedHashMap<>();
+        Map<String, String> measures = new LinkedHashMap<>();
         for (DbColumn column : originalSelectCols) {
             finalAliases.put(column.getAlias(), ProjectionFilterValues.typeOf(column));
+            if (column instanceof CalculatedDbColumn calculated && calculated.hasAggregate()
+                    && !calculated.isResultStage()) {
+                measures.put(calculated.getName(), column.getAlias());
+            }
         }
 
         List<ResultStagePlan.Column> postAggregateColumns = new ArrayList<>();
         for (PostAggregateCalculationDef calc : queryRequest.getPostAggregateCalculations()) {
-            String measureRef = "stage1." + dialect.quoteIdentifier(calc.getMeasure());
+            String output = measures.get(calc.getMeasure());
+            if (StringUtils.isEmpty(output)) {
+                throw RX.throwAUserTip("POST_AGGREGATE_MEASURE_NOT_FOUND: no selected aggregate output for '"
+                        + calc.getMeasure() + "' in '" + calc.getName() + "'.");
+            }
+            String measureRef = "stage1." + dialect.quoteIdentifier(output);
             String partition = "";
             if (!calc.getRemovedGroupKeys().isEmpty()) {
                 var keys = partitions.get(calc.getName());
@@ -315,7 +325,7 @@ public final class ResultStagePreparationFactory {
                     postAggregateStageId,
                     finalStageId,
                     DbColumnType.NUMBER,
-                    calc.getMeasure(),
+                    output,
                     BoundSqlExpression.of(buildPostAggregateCalculationSql(calc, measureRef, partition))));
             finalAliases.put(calc.getName(), DbColumnType.NUMBER);
         }
@@ -530,6 +540,12 @@ public final class ResultStagePreparationFactory {
         String candidateAlias = projectionAlias(candidate);
         return columns.stream()
                 .anyMatch(column -> candidateAlias.equals(projectionAlias(column)));
+    }
+
+    private static String baseOutputAlias(ResultStagePlan.Graph graph, DbColumn column) {
+        // Post-aggregate roots retain JDBC aliases. The window-only path wraps its inputs
+        // in CteProjectedColumn and uses their logical names instead.
+        return graph.diagnostics().requiresPostAggregateRenderer() ? column.getAlias() : projectionAlias(column);
     }
 
     private static String projectionAlias(DbColumn column) {
