@@ -65,9 +65,12 @@ public class SqlServerDialect extends FDialect {
         StringBuilder sb = new StringBuilder(sql.length() + 50);
 
         // 检查是否有顶层 ORDER BY（排除 OVER() 子句内的 ORDER BY）
-        if (!hasTopLevelOrderBy(sql)) {
-            if (isTopLevelSelectDistinct(sql)) {
-                sb.append("SELECT * FROM (\n").append(sql).append("\n) __foggy_page");
+        if (topLevelKeyword(sql, "ORDER BY") < 0) {
+            int select = topLevelKeyword(sql, "SELECT");
+            if (select >= 0 && isDistinctProjection(sql, select)) {
+                // SQL Server requires WITH to precede the statement, outside the paging wrapper.
+                sb.append(sql, 0, select).append("SELECT * FROM (\n")
+                        .append(sql, select, sql.length()).append("\n) __foggy_page");
             } else {
                 sb.append(sql);
             }
@@ -81,46 +84,46 @@ public class SqlServerDialect extends FDialect {
         return sb.toString();
     }
 
-    /**
-     * 检测 SQL 中是否存在顶层 ORDER BY（不在括号内）。
-     * <p>
-     * 简单的 {@code sql.contains("ORDER BY")} 会误匹配
-     * {@code OVER(ORDER BY ...)} 等子句内的 ORDER BY，
-     * 导致误判 SQL 已含排序，从而省略 {@code ORDER BY (SELECT NULL)}，
-     * 而 SQL Server 的 OFFSET...FETCH 必须紧跟顶层 ORDER BY。
-     * </p>
-     */
-    private boolean hasTopLevelOrderBy(String sql) {
-        String upper = sql.toUpperCase();
+    private static boolean isDistinctProjection(String sql, int select) {
+        int modifier = select + "SELECT".length();
+        while (modifier < sql.length() && Character.isWhitespace(sql.charAt(modifier))) modifier++;
+        return keywordAt(sql, modifier, "DISTINCT");
+    }
+
+    /** Locate the outer query, ignoring CTE bodies, window clauses and quoted text. */
+    private static int topLevelKeyword(String sql, String keyword) {
         int depth = 0;
-        for (int i = 0; i < upper.length(); i++) {
-            char c = upper.charAt(i);
-            if (c == '(') {
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'' || c == '"' || c == '[') {
+                char close = c == '[' ? ']' : c;
+                // Doubled quotes delimit adjacent spans, both of which are skipped.
+                int end = sql.indexOf(close, i + 1);
+                if (end < 0) return -1;
+                i = end;
+            } else if (sql.startsWith("--", i)) {
+                i = sql.indexOf('\n', i + 2);
+                if (i < 0) return -1;
+            } else if (sql.startsWith("/*", i)) {
+                int end = sql.indexOf("*/", i + 2);
+                if (end < 0) return -1;
+                i = end + 1;
+            } else if (c == '(') {
                 depth++;
             } else if (c == ')') {
                 depth--;
-            } else if (depth == 0 && c == 'O' && i + 8 <= upper.length()
-                    && upper.startsWith("ORDER BY", i)) {
-                // 确保不是某个标识符的一部分（如 REORDER_BY）
-                if (i == 0 || !Character.isLetterOrDigit(upper.charAt(i - 1))) {
-                    return true;
-                }
+            } else if (depth == 0 && keywordAt(sql, i, keyword)) {
+                return i;
             }
         }
-        return false;
+        return -1;
     }
 
-    private boolean isTopLevelSelectDistinct(String sql) {
-        String trimmed = sql == null ? "" : sql.trim();
-        if (!trimmed.regionMatches(true, 0, "SELECT", 0, 6)) {
-            return false;
-        }
-        int index = 6;
-        while (index < trimmed.length() && Character.isWhitespace(trimmed.charAt(index))) {
-            index++;
-        }
-        return index + 8 <= trimmed.length() && trimmed.regionMatches(true, index, "DISTINCT", 0, 8)
-                && (index + 8 == trimmed.length() || !Character.isLetterOrDigit(trimmed.charAt(index + 8)));
+    private static boolean keywordAt(String sql, int start, String keyword) {
+        int end = start + keyword.length();
+        return sql.regionMatches(true, start, keyword, 0, keyword.length())
+                && (start == 0 || !Character.isJavaIdentifierPart(sql.charAt(start - 1)))
+                && (end == sql.length() || !Character.isJavaIdentifierPart(sql.charAt(end)));
     }
 
     @Override

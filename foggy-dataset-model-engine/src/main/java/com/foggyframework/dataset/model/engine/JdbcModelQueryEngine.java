@@ -394,7 +394,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
             jdbcQuery.getSelect().setDistinct(true);
         }
 
-        rejectWindowCalculatedFieldSlice(queryRequest);
+        rejectPrematureWindowFilters(queryRequest);
         AggregateMemberFilterPlanner.ensurePlanned(context, jdbcQueryModel);
 
         // 2. 加入切片条件。纯聚合 slice 视为聚合后过滤，自动写入 HAVING。
@@ -802,21 +802,30 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
-    private void rejectWindowCalculatedFieldSlice(DbQueryRequestDef queryRequest) {
-        if (queryRequest.getSlice() == null || queryRequest.getSlice().isEmpty()
-                || calculatedColumns == null || calculatedColumns.isEmpty()) {
+    private void rejectPrematureWindowFilters(DbQueryRequestDef queryRequest) {
+        if (calculatedColumns == null || calculatedColumns.isEmpty()) {
             return;
         }
 
         Set<String> windowAliases = calculatedColumns.stream()
-                .filter(col -> col.hasWindow() || col.isNeedsCteWrapping())
-                .map(CalculatedDbColumn::getAlias)
+                .filter(col -> col.hasWindow() || col.isNeedsCteWrapping() || col.getResultStageDepth() > 0)
+                .flatMap(col -> java.util.stream.Stream.of(col.getName(), col.getAlias()))
                 .filter(StringUtils::isNotEmpty)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         if (windowAliases.isEmpty()) {
             return;
         }
 
+        if (queryRequest.getHaving() != null) {
+            Set<String> fields = new LinkedHashSet<>();
+            queryRequest.getHaving().forEach(filter -> collectSliceFields(filter, fields));
+            fields.retainAll(windowAliases);
+            if (!fields.isEmpty()) {
+                throw RX.throwAUserTip("WINDOW_CALCULATED_FIELD_HAVING_NOT_SUPPORTED: HAVING cannot reference "
+                        + "window results " + fields + ". Filter these results in postSlice.");
+            }
+        }
+        if (queryRequest.getSlice() == null) return;
         Set<String> sliceFields = new LinkedHashSet<>();
         for (SliceRequestDef slice : queryRequest.getSlice()) {
             collectSliceFields(slice, sliceFields);
@@ -987,13 +996,19 @@ public class JdbcModelQueryEngine implements QueryEngine {
         SimpleSqlJdbcQueryVisitor v1 = new SimpleSqlJdbcQueryVisitor(
                 systemBundlesContext.getApplicationContext(), jdbcQueryModel, queryRequest);
         v1.getValues().addAll(preparation.expressionValues(ResultStagePlan.Mode.MAIN));
-        jdbcQuery.accept(v1);
+        // Hidden window inputs must retain their multiplicity. Only the public projection
+        // participates in DISTINCT, including when the final SQL is used for totalData.
+        boolean distinct = jdbcQuery.getSelect().isDistinct();
+        try {
+            if (stagePlan.isFinalDistinct()) jdbcQuery.getSelect().setDistinct(false);
+            jdbcQuery.accept(v1);
+        } finally {
+            jdbcQuery.getSelect().setDistinct(distinct);
+            jdbcQuery.getSelect().setColumns(originalSelectCols);
+            jdbcQuery.setOrder(savedOrder);
+        }
         String stage1Sql = v1.getSql();
         List<Object> stage1Params = new ArrayList<>(v1.getValues());
-
-        // Restore original select columns and order (for downstream consumers like aggSql)
-        jdbcQuery.getSelect().setColumns(new ArrayList<>(originalSelectCols));
-        jdbcQuery.setOrder(savedOrder);
 
         String boundThroughStageId = lastBaseStageId(preparation.graph());
         ResultStagePlan.Executable executable = preparation.bind(

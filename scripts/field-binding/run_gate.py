@@ -271,6 +271,7 @@ def main():
     required = list(SQLITE_TESTS if args.database == "sqlite" else MATRIX_TESTS)
     required.append("QueryEngineBindingRegressionTest")
     required.append("QueryEngineFollowupReviewTest")
+    required.append("QueryEngineBoundaryReviewTest")
     if args.database in ["mysql8", "postgres"]:
         required += ["PivotSqlParityIT", "PivotCascadeGenerateSqlParityIT"]
     env = os.environ.copy()

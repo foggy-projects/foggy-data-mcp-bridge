@@ -15,6 +15,7 @@ public class QueryStagePlan {
     private final String renderStrategy;
     private final String finalCountStageId;
     private final String returnTotalStrategy;
+    private final boolean finalDistinct;
     private final List<Stage> stages;
     private final List<String> fallbacks;
     private final List<String> unsupported;
@@ -27,6 +28,14 @@ public class QueryStagePlan {
                           List<Stage> stages,
                           List<String> fallbacks,
                           List<String> unsupported) {
+        this(enabled, dialect, renderStrategy, finalCountStageId, returnTotalStrategy,
+                stages, fallbacks, unsupported, false);
+    }
+
+    QueryStagePlan(boolean enabled, String dialect, String renderStrategy, String finalCountStageId,
+                   String returnTotalStrategy, List<Stage> stages, List<String> fallbacks,
+                   List<String> unsupported, boolean finalDistinct) {
+        this.finalDistinct = finalDistinct;
         this.enabled = enabled;
         this.dialect = dialect;
         this.renderStrategy = renderStrategy;
@@ -39,6 +48,10 @@ public class QueryStagePlan {
 
     public boolean isEnabled() {
         return enabled;
+    }
+
+    public boolean isFinalDistinct() {
+        return finalDistinct;
     }
 
     public String getDialect() {
@@ -120,7 +133,7 @@ public class QueryStagePlan {
     }
 
     public boolean allowsPreAggFinalCountEquivalent() {
-        if (!requiresFinalStageAggSql() || !"final-stage-count".equals(returnTotalStrategy)) {
+        if (finalDistinct || !requiresFinalStageAggSql() || !"final-stage-count".equals(returnTotalStrategy)) {
             return false;
         }
         for (Stage stage : stages) {
@@ -168,6 +181,7 @@ public class QueryStagePlan {
         map.put("renderStrategy", renderStrategy);
         map.put("finalCountStageId", finalCountStageId);
         map.put("returnTotalStrategy", returnTotalStrategy);
+        if (finalDistinct) map.put("finalDistinct", true);
         map.put("countSqlInput", countSqlInput());
         map.put("aggSqlOptimizationPolicy", aggSqlOptimizationPolicy());
         map.put("preAggOptimizationPolicy", preAggOptimizationPolicy());

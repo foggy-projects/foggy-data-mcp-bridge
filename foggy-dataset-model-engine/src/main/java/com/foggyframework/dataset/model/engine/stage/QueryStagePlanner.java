@@ -183,7 +183,9 @@ public class QueryStagePlanner {
                 returnTotalStrategy,
                 stages,
                 fallbacks,
-                unsupported
+                unsupported,
+                hasWindowCalculatedFields && jdbcQuery != null && jdbcQuery.getSelect() != null
+                        && jdbcQuery.getSelect().isDistinct()
         );
     }
 

@@ -240,6 +240,18 @@ public class DialectTest {
         }
 
         @Test
+        void distinctPagingPreservesCteAndOnlyWrapsTheOuterProjection() {
+            String prefix = "WITH w AS (SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn, ')' AS marker FROM t)\n";
+            String outer = "select\ndistinct rn FROM w";
+            assertEquals(prefix + "SELECT * FROM (\n" + outer + "\n) __foggy_page"
+                            + " ORDER BY (SELECT NULL) OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY",
+                    dialect.generatePagingSql(prefix + outer, 1, 2));
+            String ordered = prefix + outer + " ORDER BY rn";
+            assertEquals(ordered + " OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY",
+                    dialect.generatePagingSql(ordered, 1, 2));
+        }
+
+        @Test
         @DisplayName("测试NULL排序子句 - CASE WHEN模拟")
         void testBuildNullOrderClause() {
             // NULLS FIRST

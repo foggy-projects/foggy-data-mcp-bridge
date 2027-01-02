@@ -161,7 +161,7 @@ public final class ResultStageRenderer {
             projections.add(expression.sql() + " AS " + dialect.quoteIdentifier(projection.alias()));
             values.addAll(expression.values());
         }
-        StringBuilder sql = new StringBuilder("SELECT ")
+        StringBuilder sql = new StringBuilder(finalSelect(executable))
                 .append(String.join(",\n       ", projections))
                 .append("\nFROM ").append(sourceAlias);
         String withoutOrder = sql.toString();
@@ -236,7 +236,7 @@ public final class ResultStageRenderer {
             List<BoundSqlExpression> orders,
             FDialect dialect) {
         List<Object> values = new ArrayList<>();
-        String select = finalProjectionSql(executable.finalProjection(), dialect, values);
+        String select = finalProjectionSql(executable, dialect, values);
         StringBuilder sql = new StringBuilder(select).append("\nFROM ").append(sourceAlias);
         appendFilters(sql, filters, values);
         String withoutOrder = sql.toString();
@@ -252,7 +252,7 @@ public final class ResultStageRenderer {
             List<BoundSqlExpression> orders,
             FDialect dialect) {
         List<Object> values = new ArrayList<>();
-        String select = finalProjectionSql(executable.finalProjection(), dialect, values);
+        String select = finalProjectionSql(executable, dialect, values);
         StringBuilder sql = new StringBuilder(select)
                 .append("\nFROM (\n").append(source.sql()).append("\n) ").append(sourceAlias);
         values.addAll(source.values());
@@ -262,12 +262,17 @@ public final class ResultStageRenderer {
         return new FinalSql(sql.toString(), withoutOrder, values);
     }
 
+    private String finalSelect(ResultStagePlan.Executable executable) {
+        return executable.graph().diagnostics().isFinalDistinct() ? "SELECT DISTINCT " : "SELECT ";
+    }
+
     private String finalProjectionSql(
-            List<ResultStagePlan.FinalProjection> projections,
+            ResultStagePlan.Executable executable,
             FDialect dialect,
             List<Object> values) {
+        List<ResultStagePlan.FinalProjection> projections = executable.finalProjection();
         if (projections.isEmpty()) {
-            return "SELECT *";
+            return finalSelect(executable) + "*";
         }
         List<String> sql = new ArrayList<>();
         for (ResultStagePlan.FinalProjection projection : projections) {
@@ -275,7 +280,7 @@ public final class ResultStageRenderer {
                     + dialect.quoteIdentifier(projection.alias()));
             values.addAll(projection.expression().values());
         }
-        return "SELECT " + String.join(",\n       ", sql);
+        return finalSelect(executable) + String.join(",\n       ", sql);
     }
 
     private void appendFilters(
