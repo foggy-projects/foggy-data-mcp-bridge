@@ -18,6 +18,7 @@ import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.SqlCalculatedFieldProcessor;
 import com.foggyframework.dataset.model.engine.expression.QueryCalculationException;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
+import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.formula.SqlFormulaService;
 import com.foggyframework.dataset.model.engine.formula.hierarchy.HierarchyOperator;
 import com.foggyframework.dataset.model.engine.formula.hierarchy.HierarchyOperatorService;
@@ -1912,7 +1913,9 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 sqlFormulaService.buildAndAddToJdbcCond(target, sliceDef.getOp(), conditionColumn, null,
                         sliceDef.getValue(), parentLink, jdbcQueryModel.getDialect());
             } else {
-                sqlFormulaService.buildAndAddToJdbcCond(listCond, sliceDef.getOp(), jdbcColumn, null,
+                DbColumn input = forceCurrentListCondForAggregate
+                        ? havingGroupKey(jdbcQuery, jdbcColumn, jdbcQueryModel.getDialect()) : jdbcColumn;
+                sqlFormulaService.buildAndAddToJdbcCond(listCond, sliceDef.getOp(), input, null,
                         sliceDef.getValue(), parentLink, jdbcQueryModel.getDialect());
             }
             return;
@@ -1990,6 +1993,28 @@ public class JdbcModelQueryEngine implements QueryEngine {
             sqlFormulaService.buildAndAddToJdbcCond(listCond, sliceDef.getOp(), jdbcColumn, alias,
                     sliceDef.getValue(), parentLink, jdbcQueryModel.getDialect());
         }
+    }
+
+    /** MySQL can resolve the projected key in HAVING even when the expression's inputs are no
+     * longer available there. Keep the original expression for SELECT, GROUP BY and WHERE. */
+    private DbColumn havingGroupKey(JdbcQuery query, DbColumn column, FDialect dialect) {
+        if (dialect.getDbType() != DbType.MYSQL || !(column instanceof CalculatedDbColumn key)
+                || groupAggregations.projection(key).stage() != ProjectionBinding.Stage.GROUP_KEY) {
+            return column;
+        }
+        String output = key.getAlias();
+        // Output ownership was checked before predicate binding. A declaration alone cannot
+        // supply the alias, and repeated projections would make the name ambiguous.
+        int matches = 0;
+        for (DbColumn selected : query.getSelect().getColumns()) {
+            if (selected == key) matches++;
+        }
+        if (matches != 1 || StringUtils.isEmpty(output)) {
+            throw RX.throwAUserTip("HAVING_REQUIRES_GROUP_FIELD: expected one selected group key for '"
+                    + key.getName() + "'.");
+        }
+        return new CalculatedDbColumn(key.getName(), key.getCaption(),
+                SqlFragment.ofColumn(key, dialect.quoteIdentifier(output)));
     }
 
     /** HAVING binds aggregate outputs, including inline aliases that shadow a model column. */
