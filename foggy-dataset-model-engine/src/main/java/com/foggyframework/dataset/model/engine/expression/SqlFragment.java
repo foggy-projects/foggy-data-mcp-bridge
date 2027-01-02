@@ -408,6 +408,12 @@ public class SqlFragment {
             return source == DbColumnType.DAY || source == DbColumnType.DATETIME ? DbColumnType.DATETIME : DbColumnType.UNKNOWN;
         }
 
+        // ABS preserves an integer argument. SQL Server's AVG needs this information
+        // before evaluating the average, while decimal inputs retain their precision.
+        if ("ABS".equals(upperName) && args.size() == 1) {
+            DbColumnType input = args.get(0).inferredType;
+            if (input == DbColumnType.INTEGER || input == DbColumnType.BIGINT) return input;
+        }
         // 数学函数 -> NUMBER
         if (AllowedFunctions.MATH_FUNCTIONS.contains(upperName)) {
             return DbColumnType.NUMBER;

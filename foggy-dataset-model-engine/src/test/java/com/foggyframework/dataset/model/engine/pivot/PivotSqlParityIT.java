@@ -1055,7 +1055,7 @@ class PivotSqlParityIT extends EcommerceTestSupport {
         request.setColumns(List.of("product$categoryName", "uniqueCustomers"));
         request.setGroupBy(List.of(
                 new SemanticQueryRequest.GroupByItem("product$categoryName", null),
-                new SemanticQueryRequest.GroupByItem("uniqueCustomers", null)
+                new SemanticQueryRequest.GroupByItem("uniqueCustomers", "COUNT_DISTINCT")
         ));
         request.setLimit(1000);
         request.setReturnTotal(false);

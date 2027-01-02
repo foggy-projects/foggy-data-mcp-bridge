@@ -109,8 +109,7 @@ public class AutoGroupByStep implements DataSetResultStep {
                 continue;
             }
 
-            GroupRequestDef group = new GroupRequestDef();
-            group.setField(columnName);
+            GroupRequestDef group = GroupRequestDef.inferredProjection(columnName);
 
             String aggType = columnAggregations.get(columnName);
             if (aggType != null) {

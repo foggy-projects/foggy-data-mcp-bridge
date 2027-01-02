@@ -191,6 +191,16 @@ public class MetricAdditivityAnalyzer {
         return measure.getAggregation();
     }
 
+    /** Pivot metrics need the same explicit operation at every grain, including the grand total. */
+    public static String metricOperation(String metricName, QueryModel queryModel) {
+        DbAggregation agg = resolveAggregation(metricName, queryModel);
+        if (agg == null) return "SUM";
+        return switch (agg) {
+            case SUM, AVG, COUNT, COUNT_DISTINCT, MIN, MAX -> agg.name();
+            default -> "SUM";
+        };
+    }
+
     /**
      * 将聚合类型映射为 RollupStrategy
      */

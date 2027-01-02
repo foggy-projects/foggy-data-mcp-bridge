@@ -93,6 +93,12 @@ class QueryFingerprintBuilderTest {
         assertNotNull(fingerprint);
         assertNotNull(fingerprint.getGroupBy());
         assertEquals(2, fingerprint.getGroupBy().size());
+
+        // A projection added by AutoGroupBy can inherit a model aggregate. A user key cannot.
+        queryRequest.setGroupBy(List.of(GroupRequestDef.inferredProjection(g1.getField()), g2));
+        QueryFingerprint inferred = builder.build(context);
+        assertNotNull(inferred.toCacheKey());
+        assertNotEquals(fingerprint.toCacheKey(), inferred.toCacheKey());
     }
 
     @Test

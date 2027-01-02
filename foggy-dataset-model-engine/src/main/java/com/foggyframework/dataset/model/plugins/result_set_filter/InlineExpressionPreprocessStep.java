@@ -14,7 +14,6 @@ import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlUnaryExp;
 import com.foggyframework.dataset.model.engine.query_model.PredefinedCalculatedFieldInjector;
 import com.foggyframework.dataset.model.engine.query_model.QueryModelSupport;
-import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbDimension;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import com.foggyframework.dataset.model.spi.QueryModel;
@@ -134,6 +133,8 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
 
         int autoAliasCounter = 1;
         Set<String> aggregateExpressions = new HashSet<>();
+        // Validate against the source projection before replacing expressions with their aliases.
+        Set<String> selectedNames = new HashSet<>(columns);
 
         // 第一遍：解析所有内联表达式，检测是否有聚合函数
         for (String columnDef : columns) {
@@ -145,6 +146,10 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                 if (alias == null) {
                     // 自动生成别名
                     alias = "expr_" + autoAliasCounter++;
+                }
+                if (selectedNames.contains(alias)) {
+                    throw new IllegalArgumentException("COLUMN_OUTPUT_ALIAS_COLLISION: inline expression '"
+                            + columnDef + "' hides selected field '" + alias + "'.");
                 }
 
                 // 创建 CalculatedFieldDef（origin=INLINE_EXPRESSION，便于下游 metadata / 日志按来源分流）
@@ -288,7 +293,9 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         if (!aggregateExpressions.isEmpty() && queryModel != null) {
             if (queryRequest.getGroupBy() != null) {
                 for (var group : queryRequest.getGroupBy()) {
-                    if (StringUtils.isNotEmpty(group.getAgg())) aggregateExpressions.add(group.getField());
+                    if (!group.isInferred() || StringUtils.isNotEmpty(group.getAgg())) {
+                        aggregateExpressions.add(group.getField());
+                    }
                 }
             }
             validateMixedAggregation(result, queryModel, aggregateExpressions);
@@ -782,14 +789,6 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         synth.setName(aliasName);
         synth.setExpression(baseField);
         synth.setOrigin(CalculatedFieldDef.Origin.PLAIN_ALIAS);
-
-        // Capture user-selected grouping keys before AutoGroupBy adds the projected aliases.
-        // Explicit keys retain their row values even when the model defaults to SUM or MAX.
-        if (queryRequest.getGroupBy() != null && queryRequest.getGroupBy().stream().anyMatch(group ->
-                (baseField.equals(group.getField()) || aliasName.equals(group.getField()))
-                        && (group.getAgg() == null || group.getAgg().isBlank()))) {
-            synth.setDefaultAggregation(DbAggregation.NONE.name());
-        }
 
         // 元数据继承（spec §3.1.2）：从 base 列拷贝 caption / description；
         // type / formatter 由 SqlFragment.inferColumnType 推断链路自动继承，无需显式拷贝。

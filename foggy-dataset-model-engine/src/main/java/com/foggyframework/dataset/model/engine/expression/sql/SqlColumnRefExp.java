@@ -85,6 +85,15 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         }
 
         String aggregateSourceDeclare = sqlDeclare;
+        // Validate the actual AST reference. SUM(x) consumes row values, but SUM(x)/y
+        // cannot read an arbitrary row's y, even when totalData is disabled.
+        if (ctx.isAggregateExpression() && !ctx.isInsideAggregateFunctionArgument()
+                && column.isMeasure() && !(column instanceof CalculatedDbColumn calc && calc.hasAggregate())
+                && !ctx.getGroupAggregations().isGroupKey(column)
+                && ctx.getGroupAggregations().override(column) == null) {
+            throw new IllegalArgumentException("UNAGGREGATED_MEASURE: '" + value
+                    + "' requires an aggregate function or an explicit groupBy operation.");
+        }
         DbAggregation groupedAggregation = resolveGroupedAggregation(ctx, column);
         if (groupedAggregation != null && !ctx.isInsideAggregateFunctionArgument()) {
             if (groupedAggregation == DbAggregation.AVG) {
@@ -124,7 +133,7 @@ public class SqlColumnRefExp extends AbstractExp<String> {
     }
 
     private DbAggregation resolveGroupedAggregation(SqlExpContext ctx, DbQueryColumn column) {
-        if (!ctx.isAggregateMeasureReferences()) {
+        if (!ctx.isAggregateMeasureReferences() || ctx.getGroupAggregations().isGroupKey(column)) {
             return null;
         }
         if (column instanceof CalculatedDbColumn calcColumn) {

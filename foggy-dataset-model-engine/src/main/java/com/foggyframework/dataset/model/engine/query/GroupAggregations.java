@@ -25,11 +25,17 @@ public final class GroupAggregations {
         if (groups == null || groups.isEmpty()) return EMPTY;
         Map<String, DbAggregation> overrides = new HashMap<>();
         for (GroupRequestDef group : groups) {
-            if (group.getAgg() == null || group.getAgg().isBlank()) continue;
-            String name = group.getAgg().toUpperCase(Locale.ROOT);
-            DbAggregation agg = "COUNTD".equals(name) ? DbAggregation.COUNT_DISTINCT : DbAggregation.valueOf(name);
-            // These are planner/model markers, not user-selectable SQL functions.
-            if (agg == DbAggregation.WINDOW || agg == DbAggregation.CUSTOM || agg == DbAggregation.NONE) continue;
+            DbAggregation agg;
+            if (group.getAgg() == null || group.getAgg().isBlank()) {
+                // NONE is an explicit group key. An inferred projection still uses model defaults.
+                if (group.isInferred()) continue;
+                agg = DbAggregation.NONE;
+            } else {
+                String name = group.getAgg().toUpperCase(Locale.ROOT);
+                agg = "COUNTD".equals(name) ? DbAggregation.COUNT_DISTINCT : DbAggregation.valueOf(name);
+                // These are planner/model markers, not user-selectable SQL functions.
+                if (agg == DbAggregation.WINDOW || agg == DbAggregation.CUSTOM || agg == DbAggregation.NONE) continue;
+            }
             DbAggregation previous = overrides.putIfAbsent(group.getField(), agg);
             if (previous != null && previous != agg) {
                 throw RX.throwAUserTip("Conflicting groupBy aggregations for " + group.getField());
@@ -38,7 +44,16 @@ public final class GroupAggregations {
         return overrides.isEmpty() ? EMPTY : new GroupAggregations(Map.copyOf(overrides));
     }
 
+    public boolean isGroupKey(DbColumn column) {
+        return operation(column) == DbAggregation.NONE;
+    }
+
     public DbAggregation override(DbColumn column) {
+        DbAggregation choice = operation(column);
+        return choice == DbAggregation.NONE ? null : choice;
+    }
+
+    private DbAggregation operation(DbColumn column) {
         if (overrides.isEmpty()) return null;
         DbAggregation override = null;
         // A direct rename preserves the source aggregation. Never follow an arithmetic
@@ -60,7 +75,7 @@ public final class GroupAggregations {
     }
 
     public DbAggregation resolve(DbColumn column) {
-        DbAggregation agg = override(column);
+        DbAggregation agg = operation(column);
         if (agg != null) return agg;
         if (column instanceof CalculatedDbColumn calculated && calculated.getAggregationType() != null) {
             return DbAggregation.valueOf(calculated.getAggregationType().toUpperCase(Locale.ROOT));

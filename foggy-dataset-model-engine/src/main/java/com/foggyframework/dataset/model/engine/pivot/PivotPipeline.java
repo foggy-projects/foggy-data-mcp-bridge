@@ -1498,7 +1498,8 @@ public class PivotPipeline {
         List<SemanticQueryRequest.GroupByItem> groupBy = new ArrayList<>();
         groupBy.add(new SemanticQueryRequest.GroupByItem(axisField.getField(), null));
         for (String metric : metrics) {
-            groupBy.add(new SemanticQueryRequest.GroupByItem(metric, resolveMetricAggregation(metric, queryModel)));
+            groupBy.add(new SemanticQueryRequest.GroupByItem(metric,
+                    MetricAdditivityAnalyzer.metricOperation(metric, queryModel)));
         }
         domainRequest.setGroupBy(groupBy);
         domainRequest.setSlice(mergeSlices(originalRequest.getSlice(), axisField.getDomainSlice()));
@@ -2178,10 +2179,9 @@ public class PivotPipeline {
         for (String dim : colFields) {
             groupBy.add(new SemanticQueryRequest.GroupByItem(dim, null));
         }
-        // Use resolveMetricAggregation for consistency with the memory path
         for (String metric : metrics) {
-            String aggStr = resolveMetricAggregation(metric, queryModel);
-            groupBy.add(new SemanticQueryRequest.GroupByItem(metric, aggStr));
+            groupBy.add(new SemanticQueryRequest.GroupByItem(metric,
+                    MetricAdditivityAnalyzer.metricOperation(metric, queryModel)));
         }
         flatRequest.setGroupBy(groupBy);
         flatRequest.setSlice(originalRequest.getSlice());
@@ -2313,32 +2313,6 @@ public class PivotPipeline {
                                 ? java.util.stream.Stream.empty()
                                 : pivot.getColumns().stream())
                 .anyMatch(axis -> Integer.valueOf(0).equals(axis.getLimit()));
-    }
-
-    /**
-     * 从 QueryModel/TM 解析 metric 的默认聚合类型字符串
-     *
-     * <p>S8.3.0: 用于 Phase 1 生成正确的 GroupByItem.agg。</p>
-     *
-     * @return 聚合类型字符串（如 "SUM", "AVG", "COUNT_DISTINCT"），找不到时返回 "SUM"（向后兼容）
-     */
-    private String resolveMetricAggregation(String metricName, QueryModel queryModel) {
-        DbAggregation agg = MetricAdditivityAnalyzer.resolveAggregation(metricName, queryModel);
-        if (agg == null) {
-            // 找不到度量元数据（可能是 calculatedField），默认 SUM 向后兼容
-            return "SUM";
-        }
-
-        return switch (agg) {
-            case SUM -> "SUM";
-            case AVG -> "AVG";
-            case COUNT -> "COUNT";
-            case COUNT_DISTINCT -> "COUNT_DISTINCT";
-            case MIN -> "MIN";
-            case MAX -> "MAX";
-            case NONE, PK -> "SUM"; // 无聚合属性的度量默认 SUM
-            default -> "SUM";
-        };
     }
 
     /**

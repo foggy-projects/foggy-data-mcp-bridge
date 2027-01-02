@@ -160,7 +160,8 @@ public class QueryFingerprintBuilder {
         }
 
         return request.getGroupBy().stream()
-                .map(g -> g.getField() + (g.getAgg() != null ? ":" + g.getAgg() : ""))
+                .map(g -> (g.isInferred() ? "auto:" : "explicit:")
+                        + g.getField() + (g.getAgg() != null ? ":" + g.getAgg() : ""))
                 .sorted()
                 .collect(Collectors.toList());
     }

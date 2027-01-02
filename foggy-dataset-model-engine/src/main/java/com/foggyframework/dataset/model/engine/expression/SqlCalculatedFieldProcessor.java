@@ -223,12 +223,14 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                         "Use a scalar calculated field over the window output; use a separate query for reaggregation.");
             }
             boolean aggregateMeasureFormula = !resultStage && isGroupedMeasureFormula(fieldDef);
+            context.setAggregateExpression(!resultStage && WindowExpressionLowering.containsCall(compiledExp));
             context.setAggregateMeasureReferences(aggregateMeasureFormula);
             context.setResultStageReferences(resultStage);
             SqlFragment sqlFragment;
             try {
                 sqlFragment = CalculatedFieldService.evaluateExpression(compiledExp, context, appCtx);
             } finally {
+                context.setAggregateExpression(false);
                 context.setAggregateMeasureReferences(false);
                 context.setResultStageReferences(false);
             }
@@ -270,7 +272,8 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             } else if (fieldDef.getOrigin() == CalculatedFieldDef.Origin.PLAIN_ALIAS
                     && sqlFragment.getDirectColumn() != null && !resultStage && !sqlFragment.isHasAggregate()) {
                 // A projection rename retains the model operation for grouped rows and detail totals.
-                column.setAggregation(sqlFragment.getDirectColumn().getAggregation());
+                column.setAggregation(groupAggregations.isGroupKey(column)
+                        ? DbAggregation.NONE : sqlFragment.getDirectColumn().getAggregation());
             }
 
             // Mark the column as needing CTE wrapping if it went through wrapWithWindowClause
@@ -590,6 +593,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         boolean baseAggregateMeasureRef = false;
         for (String ref : CalculatedFieldService.extractColumnReferences(fieldDef.getExpression())) {
             DbQueryColumn column = context.tryResolveColumn(ref);
+            if (groupAggregations.isGroupKey(column)) continue;
             // Explicit groupBy operations apply to properties and direct aliases too.
             // SqlColumnRefExp suppresses the lift inside each aggregate argument.
             if (column != null && groupAggregations.override(column) != null) return true;

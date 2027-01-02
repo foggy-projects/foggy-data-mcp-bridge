@@ -63,6 +63,9 @@ public class SqlExpContext {
      */
     private boolean aggregateMeasureReferences;
 
+    /** An aggregate inside this expression requires each bare measure to have a grouping decision. */
+    private boolean aggregateExpression;
+
     /** Bind references to the preceding result relation, rather than inline their declarations. */
     private boolean resultStageReferences;
 

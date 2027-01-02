@@ -6,6 +6,7 @@ import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.i18n.DatasetMessages;
 import com.foggyframework.dataset.model.spi.DbColumn;
+import com.foggyframework.dataset.model.spi.support.AggregationDbColumn;
 import com.foggyframework.dataset.model.spi.DbColumnRenderContext;
 import org.springframework.context.ApplicationContext;
 
@@ -47,14 +48,14 @@ public abstract class SqlFormulaSupport implements SqlFormula {
     }
 
     private Object formatValue(DbColumn sqlColumn, String type, Object value, boolean listElement) {
-        if (sqlColumn.isCalculatedField()) {
+        if (sqlColumn.isCalculatedField() || sqlColumn instanceof AggregationDbColumn) {
             var outputType = ProjectionFilterValues.typeOf(sqlColumn);
             if (ProjectionFilterValues.isNumeric(outputType)) {
                 return ProjectionFilterValues.bind(DbColumnRenderContext.getDialect(),
                         outputType, sqlColumn.getName(), type, value);
             }
             // Preserve scalar passthrough and the existing list formatter (e.g. JDBC dates).
-            if (!listElement) return value;
+            if (sqlColumn.isCalculatedField() && !listElement) return value;
         }
         try {
             return sqlColumn.getFormatter(true).format(value);

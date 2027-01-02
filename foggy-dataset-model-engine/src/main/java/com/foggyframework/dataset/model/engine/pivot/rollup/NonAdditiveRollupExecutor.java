@@ -367,7 +367,8 @@ public class NonAdditiveRollupExecutor {
             groupBy.add(new SemanticQueryRequest.GroupByItem(field, null));
         }
         for (String metric : auxMetrics) {
-            groupBy.add(new SemanticQueryRequest.GroupByItem(metric, null));
+            groupBy.add(new SemanticQueryRequest.GroupByItem(metric,
+                    MetricAdditivityAnalyzer.metricOperation(metric, queryModel)));
         }
         auxRequest.setGroupBy(groupBy);
 

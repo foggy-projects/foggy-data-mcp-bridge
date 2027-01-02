@@ -48,6 +48,20 @@ Viewer 从 `MemberBindingService` 获取当前完整维度路径及真实 id/cap
 当前实现及兼容说明见[字段名称合同](../dev-guide/qm-field-names.md)和
 [修复工作项](../9.5/9.5.5/workitems/BUG-field-binding-dependencies.md)。
 
+## 分组与结果阶段
+
+`GroupAggregations` 按请求区分三种来源。用户给出的 `groupBy` 项没有 `agg` 时，该列为分组键，
+保留原值。用户指定的聚合操作优先于模型默认值。`AutoGroupByStep` 补入的投影带有内部标记，
+未指定操作时仍可继承模型默认值。纯改名沿直接引用查找同一决定，算术式和窗口参数不会继承输出名的操作。
+Pivot 的主查询和辅助汇总通过 `MetricAdditivityAnalyzer` 显式指定指标操作。
+
+内联表达式替换投影前先检查输出名冲突。聚合参数内的列引用取行值。聚合表达式在参数外引用度量时，
+该度量必须有明确的分组键或聚合操作。过滤值按投影结果类型转换，例如整数列的均值可以使用小数阈值。
+
+明细查询同时选择窗口和 `distinct` 时，`QueryStagePlanner` 将去重放在最终投影。
+窗口读取完整的明细，结果过滤在窗口计算后执行，隐藏依赖不参与去重。分页前的结果用于计数。
+直接或间接依赖窗口值的条件使用 `postSlice`，在 `having` 中出现时拒绝执行。
+
 ## 编译与复用边界
 
 Compose JOIN 的 on 左右键必须绑定到各输入计划的输出名，包含显式 alias、聚合输出和派生投影；

@@ -39,6 +39,7 @@ import com.foggyframework.dataset.model.engine.pivot.transport.UnsupportedDomain
 import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
+import com.foggyframework.dataset.model.engine.formula.ProjectionFilterValues;
 import com.foggyframework.dataset.model.engine.query.OrderByFieldBindings;
 import com.foggyframework.dataset.model.engine.query.OrderByPlanner;
 import com.foggyframework.dataset.model.engine.query.SimpleSqlJdbcQueryVisitor;
@@ -1976,22 +1977,23 @@ public class JdbcModelQueryEngine implements QueryEngine {
         String declare = measureColumn.getDeclare(null, alias, jdbcQueryModel.getDialect());
         AggregationDbColumn aggregateColumn = buildAggColumn1(
                 measureColumn.getQueryObject(), declare, measureColumn, groupAggregations.resolve(measureColumn));
-        boolean numericCount = aggregateColumn.getAggregation() == DbAggregation.COUNT
-                || aggregateColumn.getAggregation() == DbAggregation.COUNT_DISTINCT;
+        DbColumnType outputType = ProjectionFilterValues.typeOf(aggregateColumn);
         return new AggregationDbColumn(
                 aggregateColumn.getQueryObject(),
                 aggregateColumn.getAlias(),
                 aggregateColumn.getDeclare(null, alias, jdbcQueryModel.getDialect()),
-                numericCount ? DbColumnType.BIGINT : aggregateColumn.getType(),
+                outputType,
                 aggregateColumn.getAggregation()) {
             @Override
             public ObjectTransFormatter<?> getFormatter() {
-                return numericCount ? ObjectTransFormatter.NUMBER_TRANSFORMATTERINSTANCE : measureColumn.getFormatter();
+                return outputType == DbColumnType.NUMBER || outputType == DbColumnType.BIGINT
+                        ? ObjectTransFormatter.NUMBER_TRANSFORMATTERINSTANCE : measureColumn.getFormatter();
             }
 
             @Override
             public ObjectTransFormatter<?> getFormatter(boolean errorIfNull) {
-                return numericCount ? getFormatter() : measureColumn.getFormatter(errorIfNull);
+                return outputType == DbColumnType.NUMBER || outputType == DbColumnType.BIGINT
+                        ? getFormatter() : measureColumn.getFormatter(errorIfNull);
             }
         };
     }
@@ -2578,7 +2580,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
     }
 
     private boolean isModelMeasureColumn(DbColumn column) {
-        if (column == null) {
+        if (column == null || groupAggregations.isGroupKey(column)) {
             return false;
         }
         if (column instanceof CalculatedDbColumn calculated && (calculated.hasAggregate() || calculated.hasWindow())) {

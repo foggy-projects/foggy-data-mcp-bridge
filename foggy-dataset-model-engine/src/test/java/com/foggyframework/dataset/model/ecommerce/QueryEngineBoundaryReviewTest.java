@@ -3,6 +3,7 @@ package com.foggyframework.dataset.model.ecommerce;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
+import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest.GroupByItem;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest.SliceItem;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryResponse;
 import com.foggyframework.dataset.model.semantic.domain.SemanticRequestContext;
@@ -43,9 +44,17 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
         return assertInstanceOf(Number.class, value).doubleValue();
     }
 
+    private static Object totalData(SemanticQueryResponse response, String field) {
+        return ((Map<?, ?>) response.getTotalData()).get(field);
+    }
+
     private static Object inWarehouse(SemanticQueryResponse response, String warehouse, String field) {
         return response.getItems().stream().filter(row -> warehouse.equals(row.get("warehouse")))
                 .findFirst().orElseThrow().get(field);
+    }
+
+    private static void group(SemanticQueryRequest r, String key, String function) {
+        r.setGroupBy(List.of(new GroupByItem("warehouse", null), new GroupByItem(key, function)));
     }
 
     private static void partition(SemanticQueryRequest r) {
@@ -97,6 +106,49 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
         });
     }
 
+    @Test void explicitMeasureKeyDoesNotRequireRename() {
+        var named = execute(List.of("warehouse", "orderPieces AS n"), r -> group(r, "orderPieces", null));
+        assertEquals(3L, named.getTotal());
+        var raw = execute(List.of("warehouse", "orderPieces"), r -> group(r, "orderPieces", null));
+        assertEquals(named.getTotal(), raw.getTotal());
+        assertEquals(groupRows(named, "n"), groupRows(raw, "orderPieces"));
+    }
+
+    @Test void rawGroupingKeyAndRenamedGroupingKeyAllowSameAggregate() {
+        var named = execute(List.of("orderPieces AS n", "SUM(pieces) AS qty"),
+                r -> r.setGroupBy(List.of(new GroupByItem("orderPieces", null))));
+        assertEquals(2L, named.getTotal());
+        var raw = execute(List.of("orderPieces", "SUM(pieces) AS qty"),
+                r -> r.setGroupBy(List.of(new GroupByItem("orderPieces", null))));
+        assertEquals(named.getTotal(), raw.getTotal());
+        assertEquals(quantitiesByKey(named, "n"), quantitiesByKey(raw, "orderPieces"));
+    }
+
+    private static Map<Double, Double> quantitiesByKey(SemanticQueryResponse result, String key) {
+        return result.getItems().stream().collect(java.util.stream.Collectors.toMap(
+                row -> number(row.get(key)), row -> number(row.get("qty"))));
+    }
+
+    @Test void havingThresholdForRenamedAverageRetainsFraction() {
+        var plain = execute(List.of("warehouse", "orderPieces"), r -> {
+            group(r, "orderPieces", "AVG");
+            r.setHaving(List.of(condition("orderPieces", "<", 2.8)));
+        });
+        assertEquals(1L, plain.getTotal());
+        var renamed = execute(List.of("warehouse", "orderPieces AS n"), r -> {
+            group(r, "orderPieces", "AVG");
+            r.setHaving(List.of(condition("n", "<", 2.8)));
+        });
+        assertEquals(plain.getTotal(), renamed.getTotal());
+        assertEquals("A", renamed.getItems().get(0).get("warehouse"));
+    }
+
+    @Test void aggregateMustNotReplaceAnExplicitDimension() {
+        var failure = assertThrows(RuntimeException.class, () ->
+                execute(List.of("warehouse", "SUM(orderPieces) AS warehouse"), r -> {}));
+        assertTrue(failure.getMessage().contains("COLLISION"), failure::getMessage);
+    }
+
     @Test void windowPredicateInHavingRequiresStageDiagnostic() {
         var failure = assertThrows(RuntimeException.class, () -> execute(
                 List.of("warehouse", "SUM(orderPieces) AS n", "rn"), r -> {
@@ -116,6 +168,13 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
         } else {
             assertTrue(message.contains("WINDOW_RESULT_STAGE_WINDOW_FUNCTION_UNSUPPORTED"), message);
         }
+    }
+
+    @Test void integerAverageThroughAbsKeepsFraction() {
+        var result = execute(List.of("warehouse", "AVG(ABS(orderPieces)) AS av"), r -> {});
+        assertEquals(8.0 / 3, number(inWarehouse(result, "A", "av")), 1e-4);
+        var direct = execute(List.of("warehouse", "AVG(orderPieces) AS av"), r -> {});
+        assertEquals(groupRows(direct, "av"), groupRows(result, "av"));
     }
 
     private static List<String> groupRows(SemanticQueryResponse result, String measure) {
@@ -175,4 +234,46 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
         assertWindowFilterDiagnostic(failure);
     }
 
+    @Test void averageBoundsAndListsMatchInlineAggregateAfterRename() {
+        for (var filter : List.of(condition("n", "[]", List.of("2.2", "2.8")),
+                condition("n", "in", List.of("4.2", "2.9")))) {
+            var inline = execute(List.of("warehouse", "AVG(orderPieces) AS n"),
+                    r -> r.setHaving(List.of(filter)));
+            var renamed = execute(List.of("warehouse", "orderPieces AS n"), r -> {
+                group(r, "orderPieces", "AVG");
+                r.setHaving(List.of(filter));
+            });
+            assertEquals("[]".equals(filter.getOp()) ? 1L : 0L, inline.getTotal());
+            assertEquals(groupRows(inline, "n"), groupRows(renamed, "n"));
+            assertEquals(inline.getTotal(), renamed.getTotal());
+        }
+    }
+
+    @Test void explicitRatioHasIdenticalRowsWithAndWithoutTotals() {
+        var columns = List.of("warehouse", "SUM(pieces)/orderPieces AS fraction");
+        Consumer<SemanticQueryRequest> grouped = r -> group(r, "orderPieces", "SUM");
+        var full = execute(columns, grouped);
+        var rowsOnly = execute(columns, grouped.andThen(r -> r.setReturnTotal(false)));
+        var explicit = execute(List.of("warehouse", "SUM(pieces)/SUM(orderPieces) AS fraction"), r -> {});
+        assertEquals(groupRows(explicit, "fraction"), groupRows(full, "fraction"));
+        assertEquals(groupRows(full, "fraction"), groupRows(rowsOnly, "fraction"));
+        assertEquals(0.25, number(totalData(full, "fraction")), 1e-9);
+    }
+
+    @Test void singleAggregateMayUseItsOwnSourceName() {
+        var original = execute(List.of("warehouse", "SUM(pieces) AS pieces"), r -> {});
+        var renamed = execute(List.of("warehouse", "SUM(pieces) AS n"), r -> {});
+        assertEquals(groupRows(renamed, "n"), groupRows(original, "pieces"));
+    }
+
+    @Test void hiddenMixedDenominatorNeverUsesArbitraryRow() {
+        for (boolean total : List.of(false, true)) {
+            var failure = assertThrows(RuntimeException.class, () -> execute(
+                    List.of("warehouse", "SUM(pieces)/orderPieces AS fraction"), r -> {
+                        r.setGroupBy(List.of(new GroupByItem("warehouse", null)));
+                        r.setReturnTotal(total);
+                    }));
+            assertTrue(failure.getMessage().contains("UNAGGREGATED_MEASURE"), failure::getMessage);
+        }
+    }
 }
