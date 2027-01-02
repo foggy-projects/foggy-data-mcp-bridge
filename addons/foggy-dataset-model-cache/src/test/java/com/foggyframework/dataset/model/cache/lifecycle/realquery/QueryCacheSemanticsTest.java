@@ -646,6 +646,22 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void nullAggregateUsesTypedInputAcrossCacheHits(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            var r = request("COUNT(NULL) AS numberOfValues", "AVG(NULL) AS meanValue");
+            var result = run(r, 0, 10, l1, !l1);
+            assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+            var row = (Map<?, ?>) result.getPagingResult().getItems().get(0);
+            assertEquals(0L, ((Number) row.get("numberOfValues")).longValue());
+            assertTrue(row.containsKey("meanValue"));
+            assertNull(row.get("meanValue"));
+            var error = assertThrows(RuntimeException.class,
+                    () -> run(request("MAX(NULL) AS meanValue"), 0, 10, l1, !l1));
+            assertTrue(error.getMessage().contains("UNTYPED_NULL_AGGREGATE"), error::getMessage);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void orderedSumFramesDoNotShareCacheEntries(boolean l1) {
         for (int round = 0; round < 2; round++) {
             for (String variant : List.of("default", "rows", "scaled")) {

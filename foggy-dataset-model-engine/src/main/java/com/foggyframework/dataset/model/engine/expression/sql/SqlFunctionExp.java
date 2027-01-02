@@ -3,6 +3,7 @@ package com.foggyframework.dataset.model.engine.expression.sql;
 import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
 import com.foggyframework.dataset.model.engine.expression.ExpressionBindingException;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
@@ -47,6 +48,18 @@ public class SqlFunctionExp extends AbstractExp<String> {
         }
     }
 
+    // Bind only a literal argument. A typed expression that happens to return NULL
+    // must keep its own type, including in conditional aggregates and total plans.
+    private static SqlFragment aggregateNull(String function) {
+        return switch (function) {
+            case "COUNT", "COUNTD", "COUNT_DISTINCT", "SUM", "AVG",
+                    "STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP" ->
+                    SqlFragment.ofLiteral("CAST(NULL AS DECIMAL(38,12))", DbColumnType.NUMBER);
+            default -> throw new ExpressionBindingException("UNTYPED_NULL_AGGREGATE",
+                    function + "(NULL) requires an input with a known type.");
+        };
+    }
+
     @Override
     public Object evalValue(ExpEvaluator evaluator) {
         SqlExpContext ctx = (SqlExpContext) evaluator.getVar(SqlExpContext.CONTEXT_KEY);
@@ -72,8 +85,8 @@ public class SqlFunctionExp extends AbstractExp<String> {
                 if (arg instanceof EmptyExp) {
                     continue;
                 }
-                if (arg instanceof NullExp) {
-                    argFragments.add(SqlFragment.ofLiteral("NULL"));
+                if (SqlExpressionAnalysis.unwrap(arg) instanceof NullExp) {
+                    argFragments.add(aggregateFunction ? aggregateNull(upper) : SqlFragment.ofLiteral("NULL"));
                     continue;
                 }
                 SqlFragment fragment = (SqlFragment) arg.evalResult(evaluator);

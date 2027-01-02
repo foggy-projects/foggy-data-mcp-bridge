@@ -22,7 +22,7 @@ import java.util.Optional;
 final class QueryCacheKeyBuilder {
 
     // Query fingerprints can be unchanged when the engine corrects grouping or window semantics.
-    private static final String KEY_VERSION = "v24";
+    private static final String KEY_VERSION = "v25";
 
     private final QueryFingerprintBuilder fingerprintBuilder;
     private final QueryCacheProperties properties;
