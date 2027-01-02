@@ -646,6 +646,30 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void averageBranchTypesPreservePrecisionOnCacheHits(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (String input : List.of("NULLIF(id,0)", "COALESCE(NULL,id)", "IF(id<1,NULL,id)")) {
+                var r = request("warehouse", "n");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                r.setCalculatedFields(List.of(new CalculatedFieldDef("n", "AVG(" + input + ")")));
+                r.setHaving(List.of(new SliceRequestDef("n", ">", 2.25)));
+                var result = run(r, 0, 10, l1, !l1);
+                assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                var page = result.getPagingResult();
+                assertEquals(2L, page.getTotal());
+                assertEquals(2.5, ((Number) ((Map<?, ?>) page.getTotalData()).get("n")).doubleValue(), .00001);
+                for (var item : page.getItems()) {
+                    var row = (Map<?, ?>) item;
+                    assertEquals("A".equals(row.get("warehouse")) ? 7.0 / 3 : 3,
+                            ((Number) row.get("n")).doubleValue(), .00001);
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void textFilterParametersCannotBypassValidationOnCacheHits(boolean l1) {
         for (int round = 0; round < 2; round++) {
             var result = run(previousWarehouseAbove("1"), 0, 10, l1, !l1);

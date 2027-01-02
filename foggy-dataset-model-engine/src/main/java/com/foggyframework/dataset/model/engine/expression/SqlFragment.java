@@ -452,18 +452,23 @@ public class SqlFragment {
             return DbColumnType.TEXT;
         }
 
-        // COALESCE/IFNULL/NVL -> 继承第一个非空参数的类型
+        // NULLIF returns its first operand or a null of that type. The comparison
+        // operand does not determine whether SQL Server must widen an AVG input.
+        if ("NULLIF".equals(upperName) && args.size() == 2) {
+            return args.get(0).inferredType;
+        }
+        // SQL Server's two-argument ISNULL keeps the first argument's type
+        // unless that argument is the untyped NULL literal.
+        if ("ISNULL".equals(upperName) && args.size() == 2) {
+            return args.get(0).isUntypedNull() ? args.get(1).inferredType : args.get(0).inferredType;
+        }
         if ("COALESCE".equals(upperName) || "IFNULL".equals(upperName) ||
-            "NVL".equals(upperName) || "ISNULL".equals(upperName)) {
-            if (args.stream().anyMatch(SqlFragment::temporal)) return commonTemporalType(args);
-            return args.isEmpty() ? DbColumnType.UNKNOWN : args.get(0).inferredType;
+            "NVL".equals(upperName)) {
+            return commonBranchType(args);
         }
 
-        // IF/IIF 函数 -> 继承 then 分支的类型（第二个参数）
         if (("IF".equals(upperName) || "IIF".equals(upperName)) && args.size() >= 2) {
-            if (args.subList(1, args.size()).stream().anyMatch(SqlFragment::temporal))
-                return commonTemporalType(args.subList(1, args.size()));
-            return args.get(1).inferredType;
+            return commonBranchType(args.subList(1, args.size()));
         }
 
         // COUNT / COUNTD / COUNT_DISTINCT -> INTEGER
@@ -500,18 +505,40 @@ public class SqlFragment {
         return DbColumnType.UNKNOWN;
     }
 
-    private static boolean temporal(SqlFragment fragment) {
-        return fragment.inferredType == DbColumnType.DAY || fragment.inferredType == DbColumnType.DATETIME;
+    private boolean isUntypedNull() {
+        return inferredType == DbColumnType.UNKNOWN && "NULL".equalsIgnoreCase(sql);
     }
 
-    private static DbColumnType commonTemporalType(List<SqlFragment> branches) {
-        DbColumnType result = DbColumnType.DAY;
+    /** Skip bare NULLs, but never guess the type of a nonliteral unknown branch. */
+    private static DbColumnType commonBranchType(List<SqlFragment> branches) {
+        DbColumnType result = null;
         for (SqlFragment branch : branches) {
-            if ("NULL".equalsIgnoreCase(branch.sql)) continue;
-            if (!temporal(branch)) return DbColumnType.UNKNOWN;
-            if (branch.inferredType == DbColumnType.DATETIME) result = DbColumnType.DATETIME;
+            if (branch.isUntypedNull()) continue;
+            DbColumnType type = branch.inferredType;
+            if (type == null || type == DbColumnType.UNKNOWN) return DbColumnType.UNKNOWN;
+            if (result == null || result == type) {
+                result = type;
+            } else if (numeric(result) && numeric(type)) {
+                result = integral(result) && integral(type) ? DbColumnType.BIGINT : DbColumnType.NUMBER;
+            } else if ((result == DbColumnType.DAY && type == DbColumnType.DATETIME)
+                    || (result == DbColumnType.DATETIME && type == DbColumnType.DAY)) {
+                result = DbColumnType.DATETIME;
+            } else if ((result == DbColumnType.TEXT && type == DbColumnType.STRING)
+                    || (result == DbColumnType.STRING && type == DbColumnType.TEXT)) {
+                result = DbColumnType.TEXT;
+            } else {
+                return DbColumnType.UNKNOWN;
+            }
         }
-        return result;
+        return result == null ? DbColumnType.UNKNOWN : result;
+    }
+
+    private static boolean numeric(DbColumnType type) {
+        return integral(type) || type == DbColumnType.MONEY || type == DbColumnType.NUMBER;
+    }
+
+    private static boolean integral(DbColumnType type) {
+        return type == DbColumnType.INTEGER || type == DbColumnType.BIGINT;
     }
 
     private static boolean isComparisonOperator(String op) {
