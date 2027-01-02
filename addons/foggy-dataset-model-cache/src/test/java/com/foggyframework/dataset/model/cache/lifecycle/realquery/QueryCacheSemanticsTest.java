@@ -306,6 +306,26 @@ class QueryCacheSemanticsTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    void unusedSumPreservesDetailsOnColdAndWarmQueries(boolean l1) {
+        Supplier<DbQueryRequestDef> query = () -> {
+            var r = request("warehouse", "pieces");
+            r.setCalculatedFields(List.of(new CalculatedFieldDef("unused", "SUM(weight)")));
+            return r;
+        };
+        var detail = run(request("warehouse", "pieces"), 0, 10, false, false);
+        var cold = run(query.get(), 0, 10, l1, !l1);
+        var warm = run(query.get(), 0, 10, l1, !l1);
+        for (var ctx : List.of(cold, warm)) {
+            assertEquals(4L, ctx.getPagingResult().getTotal());
+            assertEquals(detail.getPagingResult().getItems(), ctx.getPagingResult().getItems());
+            assertEquals(detail.getPagingResult().getTotalData(), ctx.getPagingResult().getTotalData());
+        }
+        assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     void removingWarehouseAliasAlsoRemovesProjectedSourceOnBothCacheLayers(boolean l1) {
         Supplier<DbQueryRequestDef> query = () -> {
             var r = request("warehouse", "warehouse AS wh", "totalWeight");

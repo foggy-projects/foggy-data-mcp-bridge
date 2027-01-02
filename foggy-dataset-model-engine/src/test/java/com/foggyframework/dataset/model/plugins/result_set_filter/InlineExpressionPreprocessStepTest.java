@@ -1,7 +1,10 @@
 package com.foggyframework.dataset.model.plugins.result_set_filter;
 
-import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
+import com.foggyframework.dataset.client.domain.PagingRequest;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
+import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
+import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
+import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
 import com.foggyframework.dataset.model.engine.query_model.QueryModelSupport;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
@@ -9,15 +12,62 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class InlineExpressionPreprocessStepTest {
+
+    @Test void groupingUsesAllConsumersButDoesNotTreatDeclarationsAsRoots() {
+        var order = new OrderRequestDef();
+        order.setField("n");
+        var expr = new SliceRequestDef();
+        expr.setExpr("n > 0");
+        var window = new CalculatedFieldDef("rk", "RANK()");
+        window.setWindowOrderBy(List.of(new WindowOrderDef("n", "asc")));
+        var partition = new CalculatedFieldDef("rn", "ROW_NUMBER()");
+        partition.setPartitionBy(List.of("n"));
+        var n = new CalculatedFieldDef("n", "SUM(pieces)");
+        var unused = new CalculatedFieldDef("unused", "MAX(weight)");
+        for (var consumer : List.<Consumer<DbQueryRequestDef>>of(
+                r -> r.setOrderBy(List.of(order)),
+                r -> r.setSlice(List.of(SliceRequestDef.or(List.of(expr)))),
+                r -> r.setHaving(List.of(new SliceRequestDef("n", ">", 5))),
+                r -> r.setPostSlice(List.of(new SliceRequestDef("id", "<", Map.of("$field", "n")))),
+                r -> r.setColumns(List.of("warehouse", "rk")),
+                r -> r.setColumns(List.of("warehouse", "rn")),
+                r -> r.setPostAggregateCalculations(List.of(
+                        new PostAggregateCalculationDef("share", "ratioToTotal", "n", "grandTotal", "ratio"))))) {
+            var r = new DbQueryRequestDef();
+            r.setColumns(List.of("warehouse"));
+            r.setCalculatedFields(List.of(n, unused, window, partition));
+            consumer.accept(r);
+            var ctx = new ModelResultContext(PagingRequest.buildPagingRequest(r, 20), null);
+            new InlineExpressionPreprocessStep().beforeQuery(ctx);
+            assertEquals(Map.of("n", "SUM"), ctx.getParsedInlineExpressions().getColumnAggregations());
+            assertNull(n.getAgg());
+        }
+    }
+
+    @Test void aPredefinedAggregateDoesNotAcquireAUserHintDuringGrouping() {
+        var predefined = new CalculatedFieldDef("n", "SUM(pieces)");
+        var model = mock(QueryModelSupport.class);
+        when(model.getCalculatedDependencyGraph()).thenCallRealMethod();
+        when(model.getPredefinedCalculatedFields()).thenReturn(List.of(predefined));
+        var request = new DbQueryRequestDef();
+        request.setColumns(List.of("n"));
+        var ctx = new ModelResultContext(PagingRequest.buildPagingRequest(request, 20), null);
+        ctx.setQueryModel(model);
+        new InlineExpressionPreprocessStep().beforeQuery(ctx);
+        assertEquals(Map.of("n", "SUM"), ctx.getParsedInlineExpressions().getColumnAggregations());
+        assertNull(predefined.getAgg());
+    }
 
     @Test
     void testPredefinedCalculatedFieldDoubleAggregation() {

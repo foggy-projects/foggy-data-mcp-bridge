@@ -88,12 +88,10 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
 
             // 合并计算字段
             if (result.getCalculatedFields() != null && !result.getCalculatedFields().isEmpty()) {
-                List<CalculatedFieldDef> existingFields = queryRequest.getCalculatedFields();
-                if (existingFields == null) {
-                    existingFields = new ArrayList<>();
-                    queryRequest.setCalculatedFields(existingFields);
-                }
-                existingFields.addAll(result.getCalculatedFields());
+                List<CalculatedFieldDef> merged = new ArrayList<>();
+                if (queryRequest.getCalculatedFields() != null) merged.addAll(queryRequest.getCalculatedFields());
+                merged.addAll(result.getCalculatedFields());
+                queryRequest.setCalculatedFields(merged);
             }
         }
 
@@ -230,8 +228,10 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
 
         // 2. 收集预定义 calculatedFields 的聚合类型（非内联表达式）
         List<CalculatedFieldDef> existingCalcFields = queryRequest.getCalculatedFields();
-        if (existingCalcFields != null) {
+        if (existingCalcFields != null && !existingCalcFields.isEmpty()) {
+            Set<String> required = PredefinedCalculatedFieldInjector.requiredForGrouping(queryRequest, result);
             for (CalculatedFieldDef calcFieldDef : existingCalcFields) {
+                if (!required.contains(calcFieldDef.getName())) continue;
                 // A SUM with an OVER clause consumes rows produced by the base query.
                 // It does not introduce a GROUP BY in that query.
                 if (calcFieldDef.getPartitionBy() != null || calcFieldDef.getWindowOrderBy() != null
@@ -257,7 +257,8 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                     }
                     String agg = analysis.singleAggregateType();
                     if (agg != null) {
-                        calcFieldDef.setAgg(agg);
+                        // This definition may belong to a Java caller or a shared model.
+                        // Only this execution's parsed projections own inferred operations.
                         result.getColumnAggregations().put(calcFieldDef.getName(), agg);
                     }
                 }

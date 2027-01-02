@@ -7,7 +7,10 @@ import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.engine.compose.schema.AliasExtractor;
 import com.foggyframework.dataset.model.engine.compose.schema.ColumnAliasParts;
+import com.foggyframework.dataset.model.engine.expression.CalculatedDependencyGraph;
+import com.foggyframework.dataset.model.engine.expression.CalculatedFieldDependencies;
 import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.spi.QueryModel;
 import org.slf4j.Logger;
@@ -78,10 +81,11 @@ public final class PredefinedCalculatedFieldInjector {
             }
         }
 
-        Set<String> referencedColumns = collectReferences(queryRequest);
-        var dependencies = com.foggyframework.dataset.model.engine.expression.CalculatedDependencyGraph.forQuery(queryModel, queryRequest.getCalculatedFields());
+        Set<String> referencedColumns = collectNonProjectionReferences(queryRequest);
+        collectColumnReferences(queryRequest.getColumns(), referencedColumns);
+        var dependencies = CalculatedDependencyGraph.forQuery(queryModel, queryRequest.getCalculatedFields());
         if (queryRequest.getCalculatedFields() != null) for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
-            referencedColumns.addAll(com.foggyframework.dataset.model.engine.expression.CalculatedFieldDependencies.direct(field));
+            referencedColumns.addAll(CalculatedFieldDependencies.direct(field));
         }
         dependencies.includeDependencies(referencedColumns);
 
@@ -107,14 +111,36 @@ public final class PredefinedCalculatedFieldInjector {
         }
     }
 
-    private static Set<String> collectReferences(DbQueryRequestDef queryRequest) {
+    /** Grouping follows consumers. Injection and authorization still inspect every declaration. */
+    public static Set<String> requiredForGrouping(DbQueryRequestDef request,
+                                                   ModelResultContext.ParsedInlineExpressions projections) {
+        Set<String> required = collectNonProjectionReferences(request);
+        required.addAll(projections.getColumns());
+        // Reuse the parsed projections instead of parsing every original SELECT entry again.
+        for (var field : projections.getCalculatedFields()) {
+            if (field.getOrigin() == CalculatedFieldDef.Origin.PLAIN_ALIAS) {
+                required.add(field.getExpression());
+            } else if (field.getCompiledExp() != null) {
+                required.addAll(SqlExpressionAnalysis.analyze(field.getCompiledExp()).columns());
+            }
+        }
+        CalculatedFieldDependencies.includeDependencies(required,
+                CalculatedFieldDependencies.index(request.getCalculatedFields()));
+        return required;
+    }
+
+    private static Set<String> collectNonProjectionReferences(DbQueryRequestDef queryRequest) {
         Set<String> referencedColumns = new HashSet<>();
-        collectColumnReferences(queryRequest.getColumns(), referencedColumns);
         collectConditionFields(queryRequest.getSlice(), referencedColumns);
         collectConditionFields(queryRequest.getHaving(), referencedColumns);
         collectConditionFields(queryRequest.getPostSlice(), referencedColumns);
         collectOrderFields(queryRequest.getOrderBy(), referencedColumns);
         collectGroupFields(queryRequest.getGroupBy(), referencedColumns);
+        if (queryRequest.getPostAggregateCalculations() != null) {
+            for (var post : queryRequest.getPostAggregateCalculations()) {
+                if (post != null && post.getMeasure() != null) referencedColumns.add(post.getMeasure());
+            }
+        }
         return referencedColumns;
     }
 
@@ -171,6 +197,7 @@ public final class PredefinedCalculatedFieldInjector {
         if (item == null) {
             return;
         }
+        if (item._isExpressionCondition()) collectExpressionReferences(item.getExpr(), out);
         if (item.getField() != null && !item.getField().isBlank()) {
             out.add(item.getField());
         }
