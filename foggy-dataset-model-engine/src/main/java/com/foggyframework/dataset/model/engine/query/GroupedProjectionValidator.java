@@ -35,7 +35,7 @@ public final class GroupedProjectionValidator {
         path.addLast(expression.getName());
         // A result stage consumes symbols, including ORDER/PARTITION inputs. A base expression
         // reads inline SQL. Its flattened JOIN dependencies also include consumed aggregate arguments.
-        boolean result = expression.getResultStageDepth() > 0;
+        boolean result = expression.isResultStage();
         Collection<DbQueryColumn> inputs = result ? expression.getReferencedColumns()
                 : expression.getSqlFragment().getScalarInputs();
         for (var input : inputs) {

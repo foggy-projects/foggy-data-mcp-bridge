@@ -37,6 +37,11 @@ public class SqlFragment {
     private boolean constant;
     private CalculateExpressionAnalyzer.Value calculateValue = CalculateExpressionAnalyzer.Value.NONE;
 
+    /** Includes a named CALCULATE expanded into a scalar at the same query level. */
+    public boolean isHasWindow() {
+        return hasWindow || calculateValue != CalculateExpressionAnalyzer.Value.NONE;
+    }
+
     public void setSql(String sql) {
         this.sql = sql;
         this.directColumn = null;

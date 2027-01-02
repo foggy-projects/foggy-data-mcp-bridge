@@ -122,6 +122,8 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         if (column instanceof CalculatedDbColumn) {
             CalculatedDbColumn calcColumn = (CalculatedDbColumn) column;
             fragment.getReferencedColumns().addAll(calcColumn.getReferencedColumns());
+            // Only inline expansion inherits OVER. Result-stage references returned above read a symbol.
+            if (calcColumn.hasWindow()) fragment.setHasWindow(true);
             // 传播聚合状态，避免外层表达式再次包裹聚合函数导致嵌套聚合
             if (calcColumn.hasAggregate()) {
                 fragment.setHasAggregate(true);

@@ -241,4 +241,27 @@ class JdbcModelQueryEngineStagePlanTest extends CteWrapTestSupport {
         assertEquals(1, graph.stage("window_result").filters().size());
         assertTrue(graph.stage("window_result").filters().get(0).sql().contains("salesShare"));
     }
+
+    @Test void groupedWindowIsProducedOnceInTheAggregateStage() {
+        if (!supportsWindowFunctions()) return;
+        for (boolean visible : List.of(false, true)) {
+            var request = new DbQueryRequestDef();
+            request.setQueryModel("RowFormulaMeasurementQuery");
+            var fields = visible ? List.of("warehouse", "s", "prev") : List.of("warehouse", "prev");
+            request.setColumns(new ArrayList<>(fields));
+            request.setGroupBy(buildGroupBy("warehouse"));
+            var previous = new CalculatedFieldDef("prev", "LAG(s)");
+            previous.setWindowOrderBy(List.of(new WindowOrderDef("warehouse", "asc")));
+            request.setCalculatedFields(new ArrayList<>(List.of(previous,
+                    new CalculatedFieldDef("s", "CALCULATE(SUM(orderPieces), REMOVE(warehouse))"))));
+            request.setReturnTotal(true);
+            var result = analyzeWithContext(request);
+            var plan = queryStagePlan(result.context());
+            assertEquals(List.of("row", "agg", "window_result", "final"), stageIds(plan));
+            assertEquals(List.of("warehouse", "s"), listValue(stage(plan, "agg"), "outputAliases"));
+            assertEquals(List.of("warehouse", "s"), listValue(stage(plan, "window_result"), "inputAliases"));
+            assertEquals(fields, listValue(stage(plan, "final"), "outputAliases"));
+            assertFinalTotalMatchesRows(result.engine());
+        }
+    }
 }

@@ -459,4 +459,43 @@ class QueryCacheSemanticsTest {
             }
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void groupedWindowSurvivesResultStageAndCacheRoundTrip(boolean l1) {
+        for (boolean visible : List.of(false, true)) {
+            Supplier<DbQueryRequestDef> query = () -> {
+                var r = visible ? request("warehouse", "s", "v", "prev") : request("warehouse", "v", "prev");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                var lag = new CalculatedFieldDef("prev", "LAG(s)");
+                lag.setWindowOrderBy(List.of(new WindowOrderDef("warehouse", "asc")));
+                r.setCalculatedFields(new ArrayList<>(List.of(lag, new CalculatedFieldDef("v", "s+1"),
+                        new CalculatedFieldDef("s", "CALCULATE(SUM(weight), REMOVE(warehouse))"))));
+                return r;
+            };
+            var control = run(query.get(), 0, 10, false, false);
+            var cold = run(query.get(), 0, 10, l1, !l1);
+            var warm = run(query.get(), 0, 10, l1, !l1);
+            assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+            assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+            for (var result : List.of(control, cold, warm)) {
+                var page = result.getPagingResult();
+                assertEquals(2L, page.getTotal());
+                assertEquals(control.getPagingResult().getItems(), page.getItems());
+                assertEquals(control.getPagingResult().getTotalData(), page.getTotalData());
+                var totals = (Map<?, ?>) page.getTotalData();
+                assertEquals(visible, totals.containsKey("s"));
+                assertTrue(totals.containsKey("v"));
+                assertNull(totals.get("v"));
+                for (Object item : page.getItems()) {
+                    var row = (Map<?, ?>) item;
+                    assertEquals(visible, row.containsKey("s"));
+                    assertEquals(53, ((Number) row.get("v")).intValue());
+                    if ("B".equals(row.get("warehouse"))) assertEquals(52, ((Number) row.get("prev")).intValue());
+                }
+            }
+        }
+    }
 }

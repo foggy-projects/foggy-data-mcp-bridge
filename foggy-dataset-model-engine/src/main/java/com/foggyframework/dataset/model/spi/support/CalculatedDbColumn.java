@@ -87,8 +87,13 @@ public class CalculatedDbColumn extends AbstractDecorate implements DbQueryColum
      */
     private boolean hasRef;
 
-    /** 0 = source/aggregate, 1 = window, 2+ = scalar layers consuming previous results. */
+    /** 0 includes grouped CALCULATE, 1 is a result window, 2+ are its scalar consumers. */
     private int resultStageDepth;
+
+    /** A grouped window and its scalar dependents are already produced by the base SELECT. */
+    public boolean isResultStage() {
+        return resultStageDepth > 0;
+    }
 
     /**
      * 查询对象（可选，用于某些场景）
@@ -247,7 +252,7 @@ public class CalculatedDbColumn extends AbstractDecorate implements DbQueryColum
      * @return 如果表达式包含 ROW_NUMBER, RANK 等窗口函数或 OVER 子句，返回 true
      */
     public boolean hasWindow() {
-        return sqlFragment != null && sqlFragment.isHasWindow();
+        return isResultStage() || (sqlFragment != null && sqlFragment.isHasWindow());
     }
 
     /**
@@ -258,14 +263,13 @@ public class CalculatedDbColumn extends AbstractDecorate implements DbQueryColum
      * CALCULATE-generated windows are self-contained and do NOT set this flag.
      * </p>
      */
-    private boolean needsCteWrapping = false;
-
     public boolean isNeedsCteWrapping() {
-        return needsCteWrapping;
+        return isResultStage();
     }
 
     public void setNeedsCteWrapping(boolean needsCteWrapping) {
-        this.needsCteWrapping = needsCteWrapping;
+        // Keep the legacy bean setter without maintaining a second scheduling decision.
+        resultStageDepth = needsCteWrapping ? Math.max(1, resultStageDepth) : 0;
     }
 
     @Override

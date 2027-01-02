@@ -810,7 +810,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         }
 
         Set<String> windowAliases = calculatedColumns.stream()
-                .filter(col -> col.hasWindow() || col.isNeedsCteWrapping() || col.getResultStageDepth() > 0)
+                .filter(CalculatedDbColumn::hasWindow)
                 .flatMap(col -> java.util.stream.Stream.of(col.getName(), col.getAlias()))
                 .filter(StringUtils::isNotEmpty)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
@@ -2939,7 +2939,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 }
                 rejectDictionaryCaptionOrder(order.getField(), source);
                 boolean resultStage = source instanceof CalculatedDbColumn calculated
-                        && calculated.getResultStageDepth() > 0;
+                        && calculated.isResultStage();
                 planner.explicit(order.getField(), source, order.getDir(),
                         order.isNullLast(), order.isNullFirst(), resultStage);
                 if (mode == OrderByPlanner.Mode.DETAIL) {

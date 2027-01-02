@@ -87,10 +87,10 @@ public final class ResultStagePreparationFactory {
                     stagePlan, queryRequest, originalColumns,
                     postAggregateSlice, jdbcQuery.getOrder(), dialect);
         } else {
-            List<WindowColumnInfo> windowColumns = identifyWindowColumns(originalColumns);
+            List<WindowColumnInfo> windowColumns = identifyWindowColumns(originalColumns, aggregateSourceColumns);
             for (CalculatedDbColumn calculated : com.foggyframework.dataset.model.engine.stage.QueryStagePlanner
                     .requiredCalculations(queryRequest, jdbcQuery, calculatedColumns)) {
-                if (calculated.getResultStageDepth() > 0 && windowColumns.stream().noneMatch(w -> w.column.getAlias().equals(calculated.getAlias())))
+                if (calculated.isResultStage() && windowColumns.stream().noneMatch(w -> w.column.getAlias().equals(calculated.getAlias())))
                     windowColumns.add(new WindowColumnInfo(-1, calculated));
             }
             if (windowColumns.isEmpty()) {
@@ -110,7 +110,7 @@ public final class ResultStagePreparationFactory {
                 CalculatedDbColumn calculated = sourceCalculatedColumn(closure.get(i).column, aggregateSourceColumns);
                 if (calculated == null || !visited.add(calculated.getName())) continue;
                 for (DbQueryColumn reference : calculated.getReferencedColumns()) {
-                    if (reference instanceof CalculatedDbColumn dependent && dependent.getResultStageDepth() > 0) {
+                    if (reference instanceof CalculatedDbColumn dependent && dependent.isResultStage()) {
                         if (closure.stream().noneMatch(w -> w.column.getAlias().equals(dependent.getAlias())))
                             closure.add(new WindowColumnInfo(-1, dependent));
                     } else if (!containsProjectionAlias(mainBaseColumns, reference)) {
@@ -373,15 +373,15 @@ public final class ResultStagePreparationFactory {
         return "window_result";
     }
 
-    private List<WindowColumnInfo> identifyWindowColumns(List<DbColumn> columns) {
+    private List<WindowColumnInfo> identifyWindowColumns(List<DbColumn> columns,
+            IdentityHashMap<DbColumn, DbColumn> aggregateSourceColumns) {
         List<WindowColumnInfo> result = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
             DbColumn column = columns.get(i);
-            if (column instanceof AggregationDbColumn aggregation
+            // WINDOW describes how to total an output. Recover its producer before scheduling it.
+            CalculatedDbColumn source = sourceCalculatedColumn(column, aggregateSourceColumns);
+            if (source != null ? source.isResultStage() : column instanceof AggregationDbColumn aggregation
                     && aggregation.getAggregation() == DbAggregation.WINDOW) {
-                result.add(new WindowColumnInfo(i, column));
-            } else if (column instanceof CalculatedDbColumn calculated
-                    && calculated.hasWindow()) {
                 result.add(new WindowColumnInfo(i, column));
             }
         }

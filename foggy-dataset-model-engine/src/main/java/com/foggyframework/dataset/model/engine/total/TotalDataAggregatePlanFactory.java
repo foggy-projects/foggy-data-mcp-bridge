@@ -43,7 +43,8 @@ public final class TotalDataAggregatePlanFactory {
         Map<String, CalculatedDbColumn> calculatedByAlias = new LinkedHashMap<>();
         if (calculatedColumns != null) {
             for (CalculatedDbColumn calculated : calculatedColumns) {
-                calculatedByAlias.put(calculated.getAlias(), calculated);
+                // Window outputs have null totals. Their SQL cannot be replayed in the outer relation.
+                if (!calculated.hasWindow()) calculatedByAlias.put(calculated.getAlias(), calculated);
             }
         }
 
@@ -156,6 +157,7 @@ public final class TotalDataAggregatePlanFactory {
             DbColumn column,
             IdentityHashMap<DbColumn, String> aggregateSourceDeclares) {
         if (column instanceof CalculatedDbColumn calculated) {
+            if (calculated.hasWindow()) return null;
             SqlFragment fragment = calculated.getSqlFragment();
             return fragment == null ? null : fragment.getTotalExpression();
         }
@@ -175,7 +177,8 @@ public final class TotalDataAggregatePlanFactory {
 
     /** Simple aggregate expressions carry the operation on their fragment, scalar rows on the model. */
     public static DbAggregation projectionAggregation(DbColumn column) {
-        if (column instanceof CalculatedDbColumn calculated && calculated.hasAggregate() && !calculated.hasWindow()) {
+        if (column instanceof CalculatedDbColumn calculated && calculated.hasWindow()) return DbAggregation.WINDOW;
+        if (column instanceof CalculatedDbColumn calculated && calculated.hasAggregate()) {
             String aggregationType = calculated.getAggregationType();
             if (StringUtils.isEmpty(aggregationType)) {
                 return DbAggregation.NONE;

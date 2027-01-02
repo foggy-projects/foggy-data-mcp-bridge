@@ -70,10 +70,10 @@ public class QueryStagePlanner {
         List<String> finalOutputAliases = hasWindowCalculatedFields ? selectAliases : finalOutputAliases(selectAliases, request);
         Set<String> baseAliases = new LinkedHashSet<>(selectAliases);
         if (hasWindowCalculatedFields) {
-            for (CalculatedDbColumn column : calculatedColumns) if (column.hasWindow()) baseAliases.remove(column.getAlias());
-            for (CalculatedDbColumn column : calculatedColumns) if (column.hasWindow()) {
+            for (CalculatedDbColumn column : calculatedColumns) if (column.isResultStage()) baseAliases.remove(column.getAlias());
+            for (CalculatedDbColumn column : calculatedColumns) if (column.isResultStage()) {
                 for (var ref : column.getReferencedColumns()) {
-                    if (!(ref instanceof CalculatedDbColumn calc) || !calc.hasWindow())
+                    if (!(ref instanceof CalculatedDbColumn calc) || !calc.isResultStage())
                         baseAliases.add(CteProjectionNames.outputOf(ref));
                 }
             }
@@ -132,7 +132,7 @@ public class QueryStagePlanner {
         int scalarDepth = calculatedColumns == null ? 1 : calculatedColumns.stream()
                 .mapToInt(CalculatedDbColumn::getResultStageDepth).max().orElse(1);
         if (windowResultStageRequired) {
-            List<String> windowLayer = calculatedColumns.stream().filter(c -> c.hasWindow() && c.getResultStageDepth() <= 1)
+            List<String> windowLayer = calculatedColumns.stream().filter(c -> c.isResultStage() && c.getResultStageDepth() <= 1)
                     .map(CalculatedDbColumn::getAlias).toList();
             List<String> windowOutputs = hasWindowCalculatedFields ? unique(concat(previousOutputs, windowLayer))
                     : unique(concat(previousOutputs, finalOutputAliases));
@@ -239,7 +239,7 @@ public class QueryStagePlanner {
             return false;
         }
         for (CalculatedDbColumn column : calculatedColumns) {
-            if (column != null && column.isNeedsCteWrapping()) {
+            if (column != null && column.isResultStage()) {
                 return true;
             }
         }
@@ -353,19 +353,6 @@ public class QueryStagePlanner {
         for (PostAggregateCalculationDef calculation : request.getPostAggregateCalculations()) {
             if (calculation != null) {
                 addIfPresent(aliases, calculation.getName());
-            }
-        }
-        return List.copyOf(aliases);
-    }
-
-    private List<String> windowAliases(List<CalculatedDbColumn> calculatedColumns) {
-        if (calculatedColumns == null) {
-            return List.of();
-        }
-        LinkedHashSet<String> aliases = new LinkedHashSet<>();
-        for (CalculatedDbColumn column : calculatedColumns) {
-            if (column != null && (column.hasWindow() || column.isNeedsCteWrapping())) {
-                addIfPresent(aliases, column.getAlias());
             }
         }
         return List.copyOf(aliases);

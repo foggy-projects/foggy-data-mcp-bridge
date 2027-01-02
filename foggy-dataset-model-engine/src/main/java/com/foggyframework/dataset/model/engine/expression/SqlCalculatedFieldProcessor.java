@@ -207,7 +207,6 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                         while (context.hasColumn(hidden) || originalIndexes.containsKey(hidden));
                         CalculatedDbColumn lifted = new CalculatedDbColumn(hidden, hidden, windowFragment);
                         lifted.setResultStageDepth(1);
-                        lifted.setNeedsCteWrapping(true);
                         context.registerCalculatedColumn(hidden, lifted);
                         liftedColumns.add(lifted);
                         return new com.foggyframework.dataset.model.engine.expression.sql.SqlColumnRefExp(hidden);
@@ -227,6 +226,11 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                         "Add windowOrderBy with an existing ordering field (and partitionBy when required).");
             }
             boolean resultStage = windowClause || dependencyDepth > 0;
+            if (resultStage && analysis.hasCalculate()) {
+                throw diagnostic(fieldDef, "CALCULATE_EXPR_UNSUPPORTED",
+                        "A result expression cannot compute CALCULATE from base rows.",
+                        "Name CALCULATE as a grouped field, then reference its name in the result expression.");
+            }
             if (!windowClause && dependencyDepth > 0 && (analysis.hasAggregate() || analysis.hasWindowFunction())) {
                 throw diagnostic(fieldDef, "WINDOW_RESULT_REAGGREGATION_UNSUPPORTED",
                         "An aggregate/window call cannot consume a window result in this query.",
@@ -292,11 +296,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                         ? DbAggregation.NONE : sqlFragment.getDirectColumn().getAggregation());
             }
 
-            // Mark the column as needing CTE wrapping if it went through wrapWithWindowClause
-            if (stageDepth > 0) {
-                column.setResultStageDepth(stageDepth);
-                column.setNeedsCteWrapping(true);
-            }
+            column.setResultStageDepth(stageDepth);
 
             // 4. 注册到上下文（支持后续字段引用）
             column.setOutputAlias(fieldDef.getAlias());
@@ -357,7 +357,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         if (field.getWindowOrderBy() != null) field.getWindowOrderBy().forEach(order -> refs.add(order.getField()));
         for (String ref : refs) {
             DbQueryColumn resolved = context.tryResolveColumn(ref);
-            boolean staged = resolved instanceof CalculatedDbColumn calculated && calculated.getResultStageDepth() > 0;
+            boolean staged = resolved instanceof CalculatedDbColumn calculated && calculated.isResultStage();
             if (resolved == null || staged) {
                 String member = "expression";
                 if (field.getPartitionBy() != null && field.getPartitionBy().contains(ref)) member = "partitionBy[" + field.getPartitionBy().indexOf(ref) + "]";
