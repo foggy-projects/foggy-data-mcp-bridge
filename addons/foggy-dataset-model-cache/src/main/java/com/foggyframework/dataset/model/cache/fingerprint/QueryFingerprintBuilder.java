@@ -30,7 +30,9 @@ public class QueryFingerprintBuilder {
      */
     private static final Pattern NON_DETERMINISTIC_FUNCTION = Pattern.compile(
             "(?i)\\b(?:(?:RAND|RANDOM|NOW|UUID|NEWID|GETDATE)\\s*\\(|CURRENT_TIMESTAMP\\b"
-                    + "|CURRENT_DATE\\b|CURRENT_TIME\\b|SYSDATE\\b)");
+                    + "|CURRENT_DATE\\b|CURRENT_TIME\\b|SYSDATE\\b"
+                    // SQLite reads the system clock when its time value is omitted or 'now'.
+                    + "|(?:DATE|TIME|DATETIME|JULIANDAY|UNIXEPOCH)\\s*\\(\\s*(?:\\)|['\"]now['\"]\\s*[,)]))");
 
     /**
      * 从 ModelResultContext 构建指纹

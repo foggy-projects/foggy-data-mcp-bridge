@@ -210,6 +210,36 @@ class QueryCacheSemanticsTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void sqliteTimeNowMustNotComeFromCache(boolean l1) {
+        assertClockBypassesCache("TIME('now')", l1);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void sqliteTimeWithoutArgumentsMustNotComeFromCache(boolean l1) {
+        assertClockBypassesCache("TIME()", l1);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void fixedTimeMatchesColdQueryAndStaysCacheable(boolean l1) {
+        var cold = run(calculated("TIME('12:34:56')"), 0, 1, false, false);
+        run(calculated("TIME('12:34:56')"), 0, 1, l1, !l1);
+        var warm = run(calculated("TIME('12:34:56')"), 0, 1, l1, !l1);
+        assertEquals(cold.getPagingResult().getItems(), warm.getPagingResult().getItems());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+    }
+
+    private void assertClockBypassesCache(String expression, boolean l1) {
+        run(calculated("pieces + 1"), 0, 1, l1, !l1);
+        var control = run(calculated("pieces + 1"), 0, 1, l1, !l1).getCacheConfig();
+        assertTrue(l1 ? control.isL1CacheHit() : control.isL2CacheHit());
+        run(calculated(expression), 0, 1, l1, !l1);
+        var next = run(calculated(expression), 0, 1, l1, !l1);
+        assertNotNull(((Map<?, ?>) next.getPagingResult().getItems().get(0)).get("scaled"));
+        assertFalse(next.getCacheConfig().isL1CacheHit(), expression);
+        assertFalse(next.getCacheConfig().isL2CacheHit(), expression);
+    }
+
     @Test void l1CanReuseDeterministicCalculatedFields() {
         var cold = run(calculated("pieces * 2"), 0, 10, true, false);
         var same = run(calculated("pieces * 2"), 0, 10, true, false);
