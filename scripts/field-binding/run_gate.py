@@ -280,6 +280,7 @@ def main():
     required.append("CalculateStageConsistencyTest")
     required.append("PostAggregatePartitionConsistencyTest")
     required.append("CumulativeFrameConsistencyTest")
+    required.append("HiddenWindowOrderConsistencyTest")
     required.append("WindowInputConsistencyTest")
     if args.database == "sqlite":
         required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest", "CteProjectionNamesTest",

@@ -64,7 +64,13 @@ public final class ResultStagePlan {
             String renderAlias,
             List<Column> computedColumns,
             List<BoundSqlExpression> filters,
-            List<BoundSqlExpression> orders) {
+            List<BoundSqlExpression> orders,
+            boolean orderRequiresWindowInput) {
+
+        public Stage(String stageId, QueryStageType type, String renderAlias, List<Column> computedColumns,
+                     List<BoundSqlExpression> filters, List<BoundSqlExpression> orders) {
+            this(stageId, type, renderAlias, computedColumns, filters, orders, false);
+        }
 
         public Stage {
             requireText(stageId, "stage id");
@@ -90,7 +96,7 @@ public final class ResultStagePlan {
         }
 
         public Stage withComputedColumns(List<Column> columns) {
-            return new Stage(stageId, type, renderAlias, columns, filters, orders);
+            return new Stage(stageId, type, renderAlias, columns, filters, orders, orderRequiresWindowInput);
         }
     }
 

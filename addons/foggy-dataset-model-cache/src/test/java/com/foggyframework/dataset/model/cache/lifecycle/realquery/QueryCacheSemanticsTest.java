@@ -557,6 +557,33 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void hiddenWindowOrderSurvivesColdAndWarmPaging(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (int start = 0; start < 2; start++) {
+                var r = request("warehouse", "SUM(id) AS q");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                var w = new CalculatedFieldDef("w", "ROW_NUMBER()");
+                w.setWindowOrderBy(List.of(new WindowOrderDef("warehouse", "asc")));
+                r.setCalculatedFields(List.of(w));
+                var order = new OrderRequestDef();
+                order.setField("w");
+                order.setDir("desc");
+                r.setOrderBy(List.of(order));
+                var result = run(r, start, 1, l1, !l1);
+                assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                var page = result.getPagingResult();
+                assertEquals(2L, page.getTotal());
+                assertEquals(1, page.getItems().size());
+                var row = (Map<?, ?>) page.getItems().get(0);
+                assertEquals(start == 0 ? "B" : "A", row.get("warehouse"));
+                assertFalse(row.containsKey("w"));
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void orderedSumFramesDoNotShareCacheEntries(boolean l1) {
         for (int round = 0; round < 2; round++) {
             for (String variant : List.of("default", "rows", "scaled")) {

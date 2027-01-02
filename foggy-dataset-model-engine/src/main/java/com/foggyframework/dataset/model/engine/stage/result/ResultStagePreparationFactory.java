@@ -265,11 +265,6 @@ public final class ResultStagePreparationFactory {
             }
         }
 
-        List<BoundSqlExpression> finalOrders = buildWindowResultOrderExprs(
-                savedOrder, windowColumns, dialect).stream()
-                .map(BoundSqlExpression::of)
-                .collect(Collectors.toList());
-
         List<ResultStagePlan.Stage> stages = new ArrayList<>();
         for (QueryStagePlan.Stage diagnostic : stagePlan.getStages()) {
             QueryStageType type = diagnostic.getType();
@@ -280,9 +275,7 @@ public final class ResultStagePreparationFactory {
                         diagnostic.getId(), type, type == QueryStageType.WINDOW_RESULT_STAGE ? "__POST_RESULT_STAGE__" : diagnostic.getId(),
                         layer, List.of(), List.of()));
             } else if (type == QueryStageType.FINAL_STAGE) {
-                stages.add(new ResultStagePlan.Stage(
-                        diagnostic.getId(), type, "final",
-                        List.of(), resultFilters, finalOrders));
+                stages.add(windowFinalStage(diagnostic.getId(), resultFilters, savedOrder, windowColumns, dialect));
             } else {
                 stages.add(ResultStagePlan.Stage.metadata(
                         diagnostic.getId(), type, "stage1"));
@@ -404,27 +397,31 @@ public final class ResultStagePreparationFactory {
         return result;
     }
 
-    private List<String> buildWindowResultOrderExprs(
+    private ResultStagePlan.Stage windowFinalStage(
+            String stageId,
+            List<BoundSqlExpression> filters,
             JdbcQuery.JdbcOrder savedOrder,
             List<WindowColumnInfo> windowColumns,
             FDialect dialect) {
-        if (savedOrder == null || savedOrder.getOrders().isEmpty()) {
-            return List.of();
-        }
-        List<String> orderExprs = new ArrayList<>();
-        for (DbQueryOrderColumnImpl order : savedOrder.getOrders()) {
+        List<BoundSqlExpression> orders = new ArrayList<>();
+        boolean requiresWindowInput = false;
+        List<DbQueryOrderColumnImpl> boundOrders = savedOrder == null ? List.of() : savedOrder.getOrders();
+        for (DbQueryOrderColumnImpl order : boundOrders) {
             DbColumn orderCol = order.getSelectColumn();
-            String orderRef = dialect.quoteIdentifier(projectionAlias(orderCol));
-            boolean isWindowCol = windowColumns.stream()
-                    .anyMatch(window -> window.column.getAlias().equals(orderCol.getAlias()));
-            if (isWindowCol) {
-                orderRef = dialect.quoteIdentifier(orderCol.getAlias());
+            WindowColumnInfo window = windowColumns.stream()
+                    .filter(w -> w.column.getAlias().equals(orderCol.getAlias())).findFirst().orElse(null);
+            if (window != null) {
+                // An omitted alias cannot be read from the final SELECT. An emulated null rank
+                // also needs an input column, since it wraps the alias in an expression.
+                requiresWindowInput |= window.originalIndex < 0 || (!dialect.supportsNativeNullsOrdering()
+                        && (order.isNullFirst() || order.isNullLast()));
             }
-            orderRef = OrderBySqlRenderer.render(orderRef, order.getOrder(),
-                    order.isNullFirst(), order.isNullLast(), dialect);
-            orderExprs.add(orderRef);
+            String alias = window == null ? projectionAlias(orderCol) : orderCol.getAlias();
+            orders.add(BoundSqlExpression.of(OrderBySqlRenderer.render(dialect.quoteIdentifier(alias),
+                    order.getOrder(), order.isNullFirst(), order.isNullLast(), dialect)));
         }
-        return orderExprs;
+        return new ResultStagePlan.Stage(stageId, QueryStageType.FINAL_STAGE, "final",
+                List.of(), filters, orders, requiresWindowInput);
     }
 
     private String buildPostAggregateCalculationSql(

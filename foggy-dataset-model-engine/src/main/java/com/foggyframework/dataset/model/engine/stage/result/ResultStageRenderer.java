@@ -128,7 +128,7 @@ public final class ResultStageRenderer {
         for (int i = rootIndex + 1; i < executable.graph().stages().size(); i++) {
             ResultStagePlan.Stage stage = executable.graph().stages().get(i);
             if (stage.type() == QueryStageType.FINAL_STAGE) {
-                if (!stage.filters().isEmpty()) return null;
+                if (!stage.filters().isEmpty() || stage.orderRequiresWindowInput()) return null;
                 continue;
             }
             if (!isResultStage(stage.type())) {
