@@ -77,10 +77,13 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         hiddenSequence = 0;
         // 按依赖关系排序（委托 CalculatedFieldService）
         Set<String> declaredNames = new HashSet<>();
+        Set<String> calculateFields = new HashSet<>();
         for (CalculatedFieldDef field : normalizedFields) {
             if (!declaredNames.add(field.getName())) throw diagnostic(field, "CALCULATED_FIELD_DUPLICATE",
                     "Calculated field name is declared more than once.", "Use a unique name for each calculated field.");
-            Set<String> refs = analyzeField(field).columns();
+            SqlExpressionAnalysis analysis = analyzeField(field);
+            if (analysis.hasCalculate()) calculateFields.add(field.getName());
+            Set<String> refs = analysis.columns();
             if (field.getPartitionBy() != null) refs.addAll(field.getPartitionBy());
             if (field.getWindowOrderBy() != null) field.getWindowOrderBy().forEach(order -> refs.add(order.getField()));
             if (refs.contains(field.getName()) && context.tryResolveModelColumn(field.getName()) == null)
@@ -101,16 +104,43 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                     base.getSuggestion(), details);
         }
 
+        // A partition key can be a calculated column declared after CALCULATE, even
+        // though the formula only names the keys being removed. Preserve dependency
+        // order within each pass and never compile a field twice.
         List<CalculatedDbColumn> result = new ArrayList<>(sortedFields.size());
-
+        List<CalculatedFieldDef> deferred = new ArrayList<>();
         for (CalculatedFieldDef fieldDef : sortedFields) {
-            CalculatedDbColumn column = doProcessCalculatedField(fieldDef, appCtx);
-            result.addAll(liftedColumns);
-            liftedColumns.clear();
-            result.add(column);
+            if (!calculateFields.isEmpty() && (calculateFields.contains(fieldDef.getName())
+                    || dependsOnCalculate(fieldDef, calculateFields))) {
+                calculateFields.add(fieldDef.getName());
+                deferred.add(fieldDef);
+            } else {
+                appendCalculatedColumn(fieldDef, appCtx, result);
+            }
+        }
+        if (!deferred.isEmpty()) {
+            if (calculateQueryContext != null) {
+                context.setCalculateQueryContext(calculateQueryContext.bindGroupKeys(context, calculateFields));
+            }
+            for (CalculatedFieldDef field : deferred) appendCalculatedColumn(field, appCtx, result);
         }
 
         return result;
+    }
+
+    private boolean dependsOnCalculate(CalculatedFieldDef field, Set<String> deferred) {
+        return !Collections.disjoint(analyzeField(field).columns(), deferred)
+                || field.getPartitionBy() != null && !Collections.disjoint(field.getPartitionBy(), deferred)
+                || field.getWindowOrderBy() != null && field.getWindowOrderBy().stream()
+                        .anyMatch(order -> deferred.contains(order.getField()));
+    }
+
+    private void appendCalculatedColumn(CalculatedFieldDef field, ApplicationContext appCtx,
+                                        List<CalculatedDbColumn> result) {
+        CalculatedDbColumn column = doProcessCalculatedField(field, appCtx);
+        result.addAll(liftedColumns);
+        liftedColumns.clear();
+        result.add(column);
     }
 
     @Override

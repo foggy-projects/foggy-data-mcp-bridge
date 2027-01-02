@@ -271,6 +271,34 @@ class QueryCacheSemanticsTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    void calculateIgnoresTheGroupedMeasureOnColdAndWarmQueries(boolean l1) {
+        Supplier<DbQueryRequestDef> query = () -> {
+            var r = request("warehouse", "weight", "totalWeight");
+            var key = new GroupRequestDef();
+            key.setField("warehouse");
+            var metric = new GroupRequestDef();
+            metric.setField("weight");
+            metric.setAgg("SUM");
+            r.setGroupBy(List.of(key, metric));
+            r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("totalWeight",
+                    "CALCULATE(SUM(weight), REMOVE(warehouse))"))));
+            return r;
+        };
+        var control = run(query.get(), 0, 10, false, false);
+        var cold = run(query.get(), 0, 10, l1, !l1);
+        var warm = run(query.get(), 0, 10, l1, !l1);
+        for (var result : List.of(control, cold, warm)) {
+            assertEquals(2, result.getPagingResult().getItems().size());
+            for (Object row : result.getPagingResult().getItems()) {
+                assertEquals(52, ((Number) ((Map<?, ?>) row).get("totalWeight")).intValue());
+            }
+        }
+        assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     void parenthesizedRatioMatchesUncachedQueryOnBothCacheLayers(boolean l1) {
         Supplier<DbQueryRequestDef> query = () -> {
             var r = request("warehouse", "((SUM(pieces))) AS n", "share");

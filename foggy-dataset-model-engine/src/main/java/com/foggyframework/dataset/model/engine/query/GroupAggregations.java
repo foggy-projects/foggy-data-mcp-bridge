@@ -59,6 +59,10 @@ public final class GroupAggregations {
         return column != null && projection(column).explicitKey();
     }
 
+    public boolean declaresGroupKey(String field) {
+        return field != null && overrides.get(field) == DbAggregation.NONE;
+    }
+
     public DbAggregation override(DbColumn column) {
         return column == null ? null : projection(column).override();
     }

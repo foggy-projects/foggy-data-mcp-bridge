@@ -2811,6 +2811,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         return new CalculateQueryContext(
                 groupByFields,
                 queryRequest.getColumns() == null ? List.of() : queryRequest.getColumns(),
+                queryRequest.getExColumns(),
                 systemSliceFields,
                 supportsGroupedAggregateWindow(),
                 isTimeWindowPostCalculatedFields(context)

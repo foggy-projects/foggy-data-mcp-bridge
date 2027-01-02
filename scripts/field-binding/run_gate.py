@@ -274,6 +274,7 @@ def main():
     required.append("QueryEngineBoundaryReviewTest")
     required.append("ExpressionConsistencyTest")
     required.append("ProjectionBindingConsistencyTest")
+    required.append("CalculatePartitionConsistencyTest")
     if args.database == "sqlite":
         required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest", "CteProjectionNamesTest",
                      "ProjectionBindingTest"]

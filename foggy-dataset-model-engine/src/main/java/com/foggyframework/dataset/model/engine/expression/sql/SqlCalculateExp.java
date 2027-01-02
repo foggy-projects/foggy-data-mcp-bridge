@@ -5,6 +5,7 @@ import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
+import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.exp.AbstractExp;
 import com.foggyframework.fsscript.parser.spi.Exp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
@@ -70,7 +71,8 @@ public class SqlCalculateExp extends AbstractExp<String> {
             if (!groupBySet.contains(removeField)) {
                 throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED: " + removeField);
             }
-            if (containsField(calculateCtx.getSystemSliceFields(), removeField)) {
+            if (containsField(calculateCtx.getSystemSliceFields(), removeField)
+                    || isConstrained(ctx.resolveColumn(removeField), calculateCtx.getSystemSliceFields())) {
                 throw new IllegalArgumentException("CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED: " + removeField);
             }
         }
@@ -147,6 +149,13 @@ public class SqlCalculateExp extends AbstractExp<String> {
             }
         }
         return false;
+    }
+
+    private static boolean isConstrained(DbQueryColumn column, Set<String> systemFields) {
+        if (systemFields.isEmpty()) return false;
+        if (containsField(systemFields, column.getName())) return true;
+        return column instanceof CalculatedDbColumn calculated && calculated.getReferencedColumns().stream()
+                .anyMatch(ref -> containsField(systemFields, ref.getName()));
     }
 
     private static String baseField(String field) {

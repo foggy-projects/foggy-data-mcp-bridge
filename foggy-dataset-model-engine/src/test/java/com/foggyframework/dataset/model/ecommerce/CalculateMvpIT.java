@@ -330,6 +330,32 @@ class CalculateMvpIT extends EcommerceTestSupport {
     }
 
     @Test
+    void excludedColumnCannotBeRemovedAsAnActualGroupKey() {
+        assumeGroupedAggregateWindowSupported();
+        var request = baseRequest(List.of("customer$customerType", "product$categoryName", "badTotal"),
+                List.of("customer$customerType", "product$categoryName"),
+                List.of(new CalculatedFieldDef("badTotal",
+                        "CALCULATE(SUM(salesAmount), REMOVE(customer$customerType))")));
+        request.setExColumns(List.of("customer$customerType"));
+        assertExceptionContains(assertThrows(RuntimeException.class, () -> analyze(request)),
+                "CALCULATE_REMOVE_FIELD_NOT_GROUPED");
+    }
+
+    @Test
+    @DisplayName("通过派生键改名也不能移除 systemSlice 约束")
+    void calculateCannotRemoveAnAliasOfASystemSliceField() {
+        assumeGroupedAggregateWindowSupported();
+        var request = baseRequest(List.of("kind", "badTotal"), List.of("kind"),
+                List.of(new CalculatedFieldDef("badTotal", "CALCULATE(SUM(salesAmount), REMOVE(kind))"),
+                        new CalculatedFieldDef("kind", "customer$customerType")));
+        var context = new ModelResultContext();
+        context.setRequest(PagingRequest.buildPagingRequest(request, 100));
+        context.setSystemSlice(List.of(new SliceRequestDef("customer$customerType", "=", "会员")));
+        assertExceptionContains(assertThrows(RuntimeException.class, () -> analyze(context)),
+                "CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED");
+    }
+
+    @Test
     @DisplayName("嵌套 CALCULATE 被结构分析器拒绝")
     void nestedCalculateIsRejected() {
         DbQueryRequestDef request = baseRequest(
