@@ -40,6 +40,7 @@ import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotal
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
+import com.foggyframework.dataset.model.engine.query.GroupedProjectionValidator;
 import com.foggyframework.dataset.model.engine.query.ProjectionBinding;
 import com.foggyframework.dataset.model.engine.query.OrderByFieldBindings;
 import com.foggyframework.dataset.model.engine.query.OrderByPlanner;
@@ -467,6 +468,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         List<ProjectionBinding> projections = groupAggregations.select(
                 jdbcQuery.getSelect().getColumns(), queryRequest.hasGroupBy());
         if (queryRequest.hasGroupBy()) {
+            GroupedProjectionValidator.validate(projections, groupAggregations);
             for (int idx = 0; idx < projections.size(); idx++) {
                 ProjectionBinding projection = projections.get(idx);
                 DbColumn column = projection.column();

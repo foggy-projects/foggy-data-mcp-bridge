@@ -31,6 +31,10 @@ public class SqlFragment {
     /** A pure column reference. Expression constructors never inherit this identity. */
     private DbQueryColumn directColumn;
 
+    /** Direct uses outside aggregate arguments and implicit lifts. JOIN dependencies stay transitive. */
+    private List<DbQueryColumn> scalarInputs = List.of();
+    private String sourcePath;
+
     public void setSql(String sql) {
         this.sql = sql;
         this.directColumn = null;

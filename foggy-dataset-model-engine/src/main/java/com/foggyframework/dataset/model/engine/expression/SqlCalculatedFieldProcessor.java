@@ -233,10 +233,13 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             context.setAggregateExpression(!resultStage && analysis.hasAggregate());
             context.setAggregateMeasureReferences(aggregateMeasureFormula);
             context.setResultStageReferences(resultStage);
+            List<DbQueryColumn> inputs = groupedQuery && !resultStage ? new ArrayList<>() : null;
+            context.setScalarInputs(inputs);
             SqlFragment sqlFragment;
             try {
                 sqlFragment = CalculatedFieldService.evaluateExpression(compiledExp, context, appCtx);
             } finally {
+                context.setScalarInputs(null);
                 context.setAggregateExpression(false);
                 context.setAggregateMeasureReferences(false);
                 context.setResultStageReferences(false);
@@ -265,6 +268,8 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                 sqlFragment.setAggregationType(fieldDef.getDefaultAggregation());
             }
             sqlFragment = CalculatedFieldService.applyEmptyDefault(sqlFragment, fieldDef);
+            if (inputs != null) sqlFragment.setScalarInputs(List.copyOf(inputs));
+            sqlFragment.setSourcePath(sourcePath(fieldDef));
 
             // 3. 创建 CalculatedJdbcColumn
             String caption = StringUtils.isNotEmpty(fieldDef.getCaption()) ? fieldDef.getCaption() : fieldDef.getName();
@@ -370,9 +375,14 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         }
     }
 
+    private String sourcePath(CalculatedFieldDef field) {
+        return field.getSourcePath() == null
+                ? "calculatedFields[" + originalIndexes.getOrDefault(field.getName(), 0) + "]" : field.getSourcePath();
+    }
+
     private QueryCalculationException diagnostic(CalculatedFieldDef field, String code, String message, String suggestion) {
         return new QueryCalculationException(code, field.getName(),
-                (field.getSourcePath() == null ? "calculatedFields[" + originalIndexes.getOrDefault(field.getName(), 0) + "]" : field.getSourcePath()) + ".expression", message, suggestion,
+                sourcePath(field) + ".expression", message, suggestion,
                 Map.of("consumerStage", "window_result", "field", field.getName(), "safeToAutoRepair", false));
     }
 

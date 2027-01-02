@@ -9,6 +9,7 @@ import lombok.Data;
 import org.springframework.context.ApplicationContext;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -68,6 +69,13 @@ public class SqlExpContext {
 
     /** Bind references to the preceding result relation, rather than inline their declarations. */
     private boolean resultStageReferences;
+
+    /** Active only while the processor binds one grouped expression. */
+    private List<DbQueryColumn> scalarInputs;
+
+    public void recordScalarInput(DbQueryColumn column) {
+        if (scalarInputs != null && !isInsideAggregateFunctionArgument()) scalarInputs.add(column);
+    }
 
     /**
      * Depth of aggregate function argument evaluation.

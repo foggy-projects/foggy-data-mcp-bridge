@@ -109,6 +109,7 @@ public class SqlColumnRefExp extends AbstractExp<String> {
 
         // 构建 SqlFragment
         SqlFragment fragment = SqlFragment.ofColumn(column, sqlDeclare);
+        if (groupedAggregation == null) ctx.recordScalarInput(column);
         if (groupedAggregation != null) {
             fragment.setHasAggregate(true);
             fragment.setAggregationType(groupedAggregation.name());

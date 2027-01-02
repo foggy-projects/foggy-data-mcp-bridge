@@ -276,6 +276,7 @@ def main():
     required.append("ProjectionBindingConsistencyTest")
     required.append("CalculatePartitionConsistencyTest")
     required.append("CalculationScopeConsistencyTest")
+    required.append("GroupedProjectionConsistencyTest")
     required.append("WindowInputConsistencyTest")
     if args.database == "sqlite":
         required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest", "CteProjectionNamesTest",
