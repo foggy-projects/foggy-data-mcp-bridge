@@ -5,6 +5,8 @@ export const queryModel = {
         { ref: stock.pieces }, { ref: stock.orderPieces }, { ref: stock.orderWeight },
         { name: 'weight', type: 'DOUBLE', aggregation: 'sum',
             formula: 'IF(pieces>orderPieces,NULL,pieces*orderWeight/NULLIF(orderPieces,0))' },
-        { name: 'doubleWeight', type: 'DOUBLE', formula: 'weight*2' }
+        { name: 'doubleWeight', type: 'DOUBLE', formula: 'weight*2' },
+        { name: 'literalOrderPieces', type: 'INTEGER',
+            formula: "IF('SUM(' == 'SUM(', orderPieces, orderPieces)" }
     ] }], accesses: []
 };

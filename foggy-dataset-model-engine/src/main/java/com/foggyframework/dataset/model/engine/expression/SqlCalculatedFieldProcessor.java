@@ -14,8 +14,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationContext;
 
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * SQL 计算字段处理器
@@ -30,10 +28,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
-
-    private static final Pattern AGGREGATE_FUNCTION_CALL = Pattern.compile(
-            "\\b(sum|avg|count|countd|count_distinct|min|max|stddev_pop|stddev_samp|var_pop|var_samp)\\s*\\(",
-            Pattern.CASE_INSENSITIVE);
 
     private final JdbcQueryModel queryModel;
     private final FDialect dialect;
@@ -85,14 +79,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         for (CalculatedFieldDef field : normalizedFields) {
             if (!declaredNames.add(field.getName())) throw diagnostic(field, "CALCULATED_FIELD_DUPLICATE",
                     "Calculated field name is declared more than once.", "Use a unique name for each calculated field.");
-            Set<String> refs;
-            try { refs = new LinkedHashSet<>(CalculatedFieldService.extractColumnReferences(field.getExpression())); }
-            catch (RuntimeException failure) {
-                var error = diagnostic(field, "CALCULATED_FIELD_EXPRESSION_INVALID",
-                        "Calculated expression could not be parsed.", "Check expression syntax and supported functions.");
-                error.initCause(failure);
-                throw error;
-            }
+            Set<String> refs = analyzeField(field).columns();
             if (field.getPartitionBy() != null) refs.addAll(field.getPartitionBy());
             if (field.getWindowOrderBy() != null) field.getWindowOrderBy().forEach(order -> refs.add(order.getField()));
             if (refs.contains(field.getName()) && context.tryResolveModelColumn(field.getName()) == null)
@@ -152,28 +139,19 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         RX.hasText(fieldDef.getExpression(), "CALCULATED_FIELD_EXPRESSION_INVALID: calculatedFields['"
                 + fieldDef.getName() + "'].expression is required.");
 
-        // 检查名称是否已存在
-        if (context.hasColumn(fieldDef.getName()) && !isInlineAggregateAlias(fieldDef)) {
-            throw RX.throwAUserTip("CALCULATED_FIELD_NAME_COLLISION: 计算字段名称已存在: "
-                    + fieldDef.getName()
-                    + "。请更换 calculatedFields.name，或直接在 columns 中引用已有字段。");
+        SqlExpressionAnalysis analysis = analyzeField(fieldDef);
+        if (context.hasColumn(fieldDef.getName())) {
+            CalculatedFieldService.validateExistingName(fieldDef, analysis);
         }
 
         try {
-            // 1. 获取或编译表达式 AST（委托 CalculatedFieldService）
             Exp compiledExp = fieldDef.getCompiledExp();
-            if (compiledExp == null) {
-                compiledExp = CalculatedFieldService.compileExpression(fieldDef.getExpression());
-                fieldDef.setCompiledExp(compiledExp);
-            } else if (log.isDebugEnabled()) {
-                log.debug("Reusing pre-compiled AST for field: {}", fieldDef.getName());
-            }
-            CalculateExpressionAnalyzer.validate(compiledExp);
+            if (analysis.hasCalculate()) CalculateExpressionAnalyzer.validate(compiledExp);
 
             boolean windowClause = fieldDef.getPartitionBy() != null || fieldDef.getWindowOrderBy() != null
                     || StringUtils.isNotEmpty(fieldDef.getWindowFrame());
             boolean directWindow = windowClause && WindowExpressionLowering.windowCall(compiledExp);
-            int dependencyDepth = dependencyDepth(compiledExp);
+            int dependencyDepth = dependencyDepth(analysis);
             if (windowClause) {
                 if (!dialect.supportsWindowFunctions() || !dialect.supportsCte()) {
                     String reason = !dialect.supportsWindowFunctions()
@@ -183,7 +161,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                             reason + ": This datasource cannot execute the required window result stages.",
                             "Use a datasource with window and CTE support; for calendar comparisons use a supported timeWindow query.");
                 }
-                validateWindowDependencies(fieldDef, compiledExp);
+                validateWindowDependencies(fieldDef, analysis);
                 if (!directWindow) {
                     final int before = liftedColumns.size();
                     compiledExp = WindowExpressionLowering.lift(compiledExp, function -> {
@@ -202,28 +180,26 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                     });
                     if (liftedColumns.size() == before) throw diagnostic(fieldDef, "WINDOW_FUNCTION_REQUIRED",
                             "Window options require a window or aggregate function node.", "Remove the window options from this scalar field.");
-                    dependencyDepth = dependencyDepth(compiledExp);
+                    analysis = SqlExpressionAnalysis.analyze(compiledExp);
+                    dependencyDepth = dependencyDepth(analysis);
                 } else {
                     validateWindowCall(fieldDef, (com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp)
                             WindowExpressionLowering.unwrap(compiledExp));
                 }
             }
-            if (!windowClause && dependencyDepth == 0) {
-                WindowExpressionLowering.lift(compiledExp, function -> {
-                    if (AllowedFunctions.isWindowFunction(function.getFunctionName())) throw diagnostic(fieldDef,
-                            "WINDOW_SPECIFICATION_REQUIRED", "Window function requires windowOrderBy or partitionBy options.",
-                            "Add windowOrderBy with an existing ordering field (and partitionBy when required).");
-                    return function;
-                });
+            if (!windowClause && dependencyDepth == 0 && analysis.hasWindowFunction()) {
+                throw diagnostic(fieldDef, "WINDOW_SPECIFICATION_REQUIRED",
+                        "Window function requires windowOrderBy or partitionBy options.",
+                        "Add windowOrderBy with an existing ordering field (and partitionBy when required).");
             }
             boolean resultStage = windowClause || dependencyDepth > 0;
-            if (!windowClause && dependencyDepth > 0 && WindowExpressionLowering.containsCall(compiledExp)) {
+            if (!windowClause && dependencyDepth > 0 && (analysis.hasAggregate() || analysis.hasWindowFunction())) {
                 throw diagnostic(fieldDef, "WINDOW_RESULT_REAGGREGATION_UNSUPPORTED",
                         "An aggregate/window call cannot consume a window result in this query.",
                         "Use a scalar calculated field over the window output; use a separate query for reaggregation.");
             }
-            boolean aggregateMeasureFormula = !resultStage && isGroupedMeasureFormula(fieldDef);
-            context.setAggregateExpression(!resultStage && WindowExpressionLowering.containsCall(compiledExp));
+            boolean aggregateMeasureFormula = !resultStage && isGroupedMeasureFormula(fieldDef, analysis);
+            context.setAggregateExpression(!resultStage && analysis.hasAggregate());
             context.setAggregateMeasureReferences(aggregateMeasureFormula);
             context.setResultStageReferences(resultStage);
             SqlFragment sqlFragment;
@@ -323,20 +299,17 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         finally { context.setResultStageReferences(false); }
     }
 
-    private int dependencyDepth(Exp expression) {
-        Set<String> refs = new LinkedHashSet<>();
-        CalculatedFieldService.extractColumnReferences(expression, refs);
+    private int dependencyDepth(SqlExpressionAnalysis analysis) {
         int depth = 0;
-        for (String ref : refs) {
+        for (String ref : analysis.columns()) {
             DbQueryColumn resolved = context.tryResolveColumn(ref);
             if (resolved instanceof CalculatedDbColumn calculated) depth = Math.max(depth, calculated.getResultStageDepth());
         }
         return depth;
     }
 
-    private void validateWindowDependencies(CalculatedFieldDef field, Exp expression) {
-        Set<String> refs = new LinkedHashSet<>();
-        CalculatedFieldService.extractColumnReferences(expression, refs);
+    private void validateWindowDependencies(CalculatedFieldDef field, SqlExpressionAnalysis analysis) {
+        Set<String> refs = analysis.columns();
         if (field.getPartitionBy() != null) refs.addAll(field.getPartitionBy());
         if (field.getWindowOrderBy() != null) field.getWindowOrderBy().forEach(order -> refs.add(order.getField()));
         for (String ref : refs) {
@@ -372,14 +345,15 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                 Map.of("consumerStage", "window_result", "field", field.getName(), "safeToAutoRepair", false));
     }
 
-    private boolean isInlineAggregateAlias(CalculatedFieldDef fieldDef) {
-        return fieldDef.getOrigin() == CalculatedFieldDef.Origin.INLINE_EXPRESSION
-                && (StringUtils.isNotEmpty(fieldDef.getAgg()) || hasAggregateFunctionCall(fieldDef));
-    }
-
-    private boolean hasAggregateFunctionCall(CalculatedFieldDef fieldDef) {
-        return fieldDef.getExpression() != null
-                && AGGREGATE_FUNCTION_CALL.matcher(fieldDef.getExpression()).find();
+    private SqlExpressionAnalysis analyzeField(CalculatedFieldDef field) {
+        try {
+            return SqlExpressionAnalysis.analyze(CalculatedFieldService.compiledExpression(field));
+        } catch (RuntimeException failure) {
+            var error = diagnostic(field, "CALCULATED_FIELD_EXPRESSION_INVALID",
+                    "Calculated expression could not be parsed.", "Check expression syntax and supported functions.");
+            error.initCause(failure);
+            throw error;
+        }
     }
 
     private List<CalculatedFieldDef> deduplicateQueryModelPredefinedFields(List<CalculatedFieldDef> calculatedFields) {
@@ -573,7 +547,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         this.groupedQuery = groupedQuery;
     }
 
-    private boolean isGroupedMeasureFormula(CalculatedFieldDef fieldDef) {
+    private boolean isGroupedMeasureFormula(CalculatedFieldDef fieldDef, SqlExpressionAnalysis analysis) {
         if (fieldDef == null || StringUtils.isEmpty(fieldDef.getExpression())) {
             return false;
         }
@@ -591,7 +565,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             return false;
         }
         boolean baseAggregateMeasureRef = false;
-        for (String ref : CalculatedFieldService.extractColumnReferences(fieldDef.getExpression())) {
+        for (String ref : analysis.columns()) {
             DbQueryColumn column = context.tryResolveColumn(ref);
             if (groupAggregations.isGroupKey(column)) continue;
             // Explicit groupBy operations apply to properties and direct aliases too.
@@ -610,7 +584,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
                 baseAggregateMeasureRef = true;
             }
         }
-        return baseAggregateMeasureRef && !AGGREGATE_FUNCTION_CALL.matcher(fieldDef.getExpression()).find();
+        return baseAggregateMeasureRef && !analysis.hasAggregate();
     }
 
     private String projectionSource(String field) {

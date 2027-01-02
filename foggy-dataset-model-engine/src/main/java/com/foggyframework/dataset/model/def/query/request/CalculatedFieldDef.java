@@ -78,6 +78,14 @@ public class CalculatedFieldDef {
     @ApiModelProperty(value = "计算表达式", notes = "支持算术运算、函数调用、列引用", required = true, example = "totaldue - salesquota")
     private String expression;
 
+    /** A compiled tree belongs to exactly one expression, even when a request DTO is reused. */
+    public void setExpression(String expression) {
+        if (!java.util.Objects.equals(this.expression, expression)) {
+            compiledExp = null;
+        }
+        this.expression = expression;
+    }
+
     /**
      * 描述
      */

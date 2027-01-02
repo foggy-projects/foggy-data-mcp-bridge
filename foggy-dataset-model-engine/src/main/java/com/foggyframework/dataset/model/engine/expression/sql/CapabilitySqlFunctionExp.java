@@ -48,6 +48,10 @@ public class CapabilitySqlFunctionExp extends AbstractExp<String> {
         this.dialect = dialect;
     }
 
+    public List<Exp> getArgs() {
+        return List.copyOf(args);
+    }
+
     @Override
     public Object evalValue(ExpEvaluator evaluator) {
         // 1. Evaluate child expressions to SqlFragment

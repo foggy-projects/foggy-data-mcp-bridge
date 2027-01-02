@@ -10,6 +10,9 @@ import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
+import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
+import com.foggyframework.dataset.model.engine.expression.QueryCalculationException;
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.engine.formula.SqlFormulaService;
 import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
 import com.foggyframework.dataset.model.i18n.DatasetMessages;
@@ -23,13 +26,12 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -118,41 +120,6 @@ public class QueryRequestValidationStep implements DataSetResultStep {
             "isnullandempty", "isnotnullandempty"
     );
 
-    private static final Pattern IDENT_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_$]*");
-
-    private static final Set<String> FORMULA_KEYWORDS =
-            Set.of(
-                    "and",
-                    "or",
-                    "not",
-                    "null",
-                    "true",
-                    "false",
-                    "case",
-                    "when",
-                    "then",
-                    "else",
-                    "end",
-                    "sum",
-                    "avg",
-                    "count",
-                    "countd",
-                    "count_distinct",
-                    "min",
-                    "max",
-                    "round",
-                    "nullif",
-                    "coalesce",
-                    "calculate",
-                    "remove",
-                    "rank",
-                    "dense_rank",
-                    "row_number",
-                    "over",
-                    "partition",
-                    "by",
-                    "ratio_to_total",
-                    "ratiototal");
     private static final String CALCULATED_FIELD_EXPRESSION_INVALID =
             "CALCULATED_FIELD_EXPRESSION_INVALID";
 
@@ -423,29 +390,50 @@ public class QueryRequestValidationStep implements DataSetResultStep {
         }
 
         Set<String> selectedAggregateAliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(queryRequest.getColumns());
-        // Only the window dependency chain may consume selected grouped aliases here.
+        if (selectedAggregateAliases.isEmpty()) return;
+
+        // Analyze each scalar once. Only real references propagate window-result dependencies.
         Set<String> resultFields = new LinkedHashSet<>();
-        for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
+        Map<String, Set<String>> dependencies = new LinkedHashMap<>();
+        for (int index = 0; index < queryRequest.getCalculatedFields().size(); index++) {
+            CalculatedFieldDef field = queryRequest.getCalculatedFields().get(index);
+            String name = field.getName();
             if (field.getPartitionBy() != null || field.getWindowOrderBy() != null
-                    || StringUtils.isNotEmpty(field.getWindowFrame())) resultFields.add(field.getName());
+                    || StringUtils.isNotEmpty(field.getWindowFrame())) {
+                resultFields.add(name);
+                continue;
+            }
+            if (PostAggregateRatioToTotalSupport.toCalculation(field, selectedAggregateAliases) != null) {
+                continue;
+            }
+            try {
+                var compiled = CalculatedFieldService.compiledExpression(field);
+                dependencies.put(name, SqlExpressionAnalysis.analyze(compiled).columns());
+            } catch (RuntimeException invalid) {
+                var typed = QueryCalculationException.find(invalid);
+                if (typed != null) throw typed;
+                String path = field.getSourcePath() == null ? "calculatedFields[" + index + "]" : field.getSourcePath();
+                String code = PostAggregateRatioToTotalSupport.invalidExpressionCode(field.getExpression());
+                var error = new QueryCalculationException(code, name, path + ".expression",
+                        "Invalid grouped expression for '" + name + "'.",
+                        "Check expression syntax and supported post-aggregate calls.", Map.of("field", name));
+                error.initCause(invalid);
+                throw error;
+            }
         }
         boolean changed;
         do {
             changed = false;
-            for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
-                if (!resultFields.contains(field.getName()) && extractFormulaIdentifiers(field.getExpression()).stream().anyMatch(resultFields::contains))
-                    changed |= resultFields.add(field.getName());
+            for (var entry : dependencies.entrySet()) {
+                if (entry.getValue().stream().anyMatch(resultFields::contains)) {
+                    changed |= resultFields.add(entry.getKey());
+                }
             }
         } while (changed);
-        for (CalculatedFieldDef cf : queryRequest.getCalculatedFields()) {
-            if (resultFields.contains(cf.getName())) continue;
-            String alias = cf.getName();
-            String expression = cf.getExpression() == null ? "" : cf.getExpression();
-            if (PostAggregateRatioToTotalSupport.toCalculation(alias, expression, selectedAggregateAliases) != null) {
-                continue;
-            }
-            Set<String> deps = extractFormulaIdentifiers(expression);
-            Set<String> matchedAliases = new LinkedHashSet<>(deps);
+        for (var entry : dependencies.entrySet()) {
+            String alias = entry.getKey();
+            if (resultFields.contains(alias)) continue;
+            Set<String> matchedAliases = new LinkedHashSet<>(entry.getValue());
             matchedAliases.retainAll(selectedAggregateAliases);
             if (!matchedAliases.isEmpty()) {
                 throw RX.throwAUserTip(
@@ -545,18 +533,6 @@ public class QueryRequestValidationStep implements DataSetResultStep {
                                 + "' must reference a selected aggregate alias from columns[].");
             }
         }
-    }
-
-    private Set<String> extractFormulaIdentifiers(String expression) {
-        Set<String> identifiers = new LinkedHashSet<>();
-        Matcher matcher = IDENT_PATTERN.matcher(expression == null ? "" : expression);
-        while (matcher.find()) {
-            String ident = matcher.group();
-            if (!FORMULA_KEYWORDS.contains(ident.toLowerCase(Locale.ROOT))) {
-                identifiers.add(ident);
-            }
-        }
-        return identifiers;
     }
 
     // ==========================================

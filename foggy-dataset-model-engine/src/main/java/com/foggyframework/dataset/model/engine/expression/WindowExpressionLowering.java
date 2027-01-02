@@ -8,8 +8,7 @@ import java.util.function.Function;
 final class WindowExpressionLowering {
     private WindowExpressionLowering() {}
     static Exp unwrap(Exp exp) {
-        while (exp instanceof SqlExpHolder holder) exp = holder.getInnerSqlExp();
-        return exp;
+        return SqlExpressionAnalysis.unwrap(exp);
     }
     static boolean windowCall(Exp exp) {
         exp = unwrap(exp);
@@ -26,8 +25,7 @@ final class WindowExpressionLowering {
         return exp;
     }
     static boolean containsCall(Exp exp) {
-        boolean[] found = {false};
-        lift(exp, fn -> { found[0] = true; return fn; });
-        return found[0];
+        var analysis = SqlExpressionAnalysis.analyze(exp);
+        return analysis.hasAggregate() || analysis.hasWindowFunction();
     }
 }

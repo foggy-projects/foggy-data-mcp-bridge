@@ -198,3 +198,41 @@ mvn -B -ntp -pl foggy-dataset-model-engine -am test -DskipITs -Dlogging.level.ro
 Windows 与 Java 17 下执行 `mvn -B -ntp -fae verify`，44 个模块全部成功。逐模块核对本次 Maven 汇总和 Surefire XML，Java 共 6,744 项，通过 6,732 项，无失败或错误。引擎模块 4,168 项全部通过。其余模块跳过 12 项，其中 9 项需要符号链接权限，2 项在 Windows 禁用，1 项需要另行配置跨仓库 CLI 图片导出。Analytics Console 和 Runtime Console 的前端测试分别通过 12 项、38 项。
 
 `scripts/current-main/verify_current_main.py` 在仅含本仓库的隔离副本中通过。额外检查本机相邻的 `foggy-runtime-cli` 工作区时，清单要求的 CLI、Launcher 和分析技能版本分别为 0.1.22、0.1.18、0.1.17，本机版本分别为 0.1.26、0.1.24、0.1.18。跨仓库版本检查未通过，本轮未改动版本声明或相邻仓库。
+
+## P0-A　共享表达式分析
+
+在基线 `e36f464d` 上先运行 17 项 `ExpressionConsistencyTest`。6 项断言失败、3 项执行报错。随后补充直接 JDBC 入口的测试。完整规则见[引擎字段绑定与计算依赖](../../../architecture/engine-field-binding-and-dependencies.md)。
+
+| 场景 | 修复与验收条件 |
+|---|---|
+| 常量改变分组或重名判断 | 内联、请求命名和预定义公式按实际调用判定。字符串 `'SUM('`、`'MAX('` 和无关文本均得到 A=4、B=4。字符串或推断出的 agg 不能放行重名，真实的 `SUM(pieces) AS pieces` 可用 |
+| 已选指标名、窗口名出现在字符串里 | 请求校验只用实际列引用建立依赖。保留真正的同层指标拒绝、窗口依赖链和原始错误路径 |
+| 单个聚合外的括号影响占比 | 内联、命名、显式后聚合及占比简写交叉检查。支持窗口的四库返回 2/3 和 1/3，n 合计 12。MySQL 5.7 保留窗口能力错误。复合公式仍不能冒充单个聚合 |
+| 缓存与编译顺序 | 编译前后指标识别一致，改写表达式不复用旧树。L1、L2 键版本由 v9 升至 v10，旧条目正常过期。对照禁用缓存、冷查询和命中结果 |
+
+本批未改动 CTE 输出名选择、投影绑定、CALCULATE 分区规则或隐藏窗口输入的聚合方式。未开放新的公式语法。
+
+首轮全量测试中，给直接 JDBC 路径补加内联来源标记使 `CalculatedFieldTest` 的两项重名保护失效。已撤回该改动并保留原测试。经语义预处理的真实聚合仍允许使用来源名。绕过预处理直接调用引擎时仍要求独立别名，新增测试实际执行生成的 SQL 并校验冲突错误码。
+
+### P0-A 验证
+
+2027-01-02 在最终源码上使用 `scripts/field-binding/run_gate.py` 的真实 JDBC 夹具，沿用第三轮扩展清单。新增 `ExpressionConsistencyTest` 为五库必跑项，SQLite 门禁还增加 `SqlExpressionAnalysisTest` 与 `QueryRequestValidationStepTest`。本次 SQLite 扩展验证额外执行 `CalculatedFieldTest`，共 33 项。
+
+| 数据库 | 通过 | 其中表达式一致性测试 |
+|---|---:|---:|
+| SQLite 3.42.0 | 746 | 18 |
+| MySQL 5.7.44 | 378 | 18 |
+| MySQL 8.0.44 | 425 | 18 |
+| PostgreSQL 15.17 | 425 | 18 |
+| SQL Server 2022 16.00.4236 | 395 | 18 |
+| 合计 | 2,369 | 90 |
+
+各库的 Surefire XML 与运行汇总相符，无失败、错误、跳过或缺失的必测类。另在 `RowFormulaMeasurementQuery` 上重放 300 次基线请求。四库 64 次占比查询恢复正确数值，MySQL 5.7 的 16 次恢复 `WINDOW_RESULT_STAGE_WINDOW_FUNCTION_UNSUPPORTED`。其余 220 次按仓库及输出名对齐后，值、总数、合计和错误结果均与基线一致。探索请求与测试项分开统计。
+
+SQLite 显式运行引擎 41 个 `*IT.java` 类，514 项通过。缓存模块的 Caffeine 批次通过 47 项，Redis 7.4.9 批次通过 27 项。两者均包含 24 项 `QueryCacheSemanticsTest` 和 2 项 `QueryCacheLifecycleRealQueryIT`。Caffeine 批次另包含指纹与数据源隔离测试，Redis 批次另包含跨 JVM 测试。上述批次和默认构建有重叠，不累加。早期并行编译时出现缺类错误，最终结果只采纳独立目录内串行执行且与当前源码一致的批次。
+
+Windows、Java 17 下执行 `mvn -B -ntp -fae verify`，44 个模块全部构建成功。Java 测试共 6,773 项，通过 6,761 项，跳过 12 项，无失败或错误。其中引擎 4,194 项全部通过。另有 Analytics Console 12 项、Runtime Console 38 项前端测试通过。
+
+跳过项中，9 项依赖当前环境无法创建的符号链接，2 项在 Windows 上禁用，1 项需要显式指定 CLI。单独补跑最后一项时，本机 CLI 0.1.26 缺少 `query export-image` 命令。使用交付记录指定的 CLI 分支 `codex/query-image-export`（`d4a0429`）在独立目录复验通过，实际通过 HTTP 导出表格、柱状图和折线图三张 PNG。补跑不计入 Maven 通过数。
+
+额外执行 `scripts/current-main/verify_current_main.py`。独立副本校验通过，联检相邻 CLI 仓库时版本不一致。清单中的 CLI、Launcher 和分析技能版本依次为 0.1.22、0.1.18、0.1.17，相邻仓库为 0.1.26、0.1.24、0.1.18。本批保留原清单和相邻仓库。

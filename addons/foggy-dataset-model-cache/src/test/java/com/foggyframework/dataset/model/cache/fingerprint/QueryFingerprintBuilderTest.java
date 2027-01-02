@@ -2,6 +2,7 @@ package com.foggyframework.dataset.model.cache.fingerprint;
 
 import com.foggyframework.dataset.client.domain.PagingRequest;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
+import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
 import com.foggyframework.dataset.model.def.query.request.CondRequestDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
@@ -604,6 +605,27 @@ class QueryFingerprintBuilderTest {
         assertNotNull(first);
         assertNotNull(second);
         assertNotEquals(first, second);
+    }
+
+    @Test
+    void parenthesizedAggregateHasStableRatioSignatureBeforeAndAfterCompilation() {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("TestModel");
+        request.setColumns(List.of("warehouse", "n", "share"));
+        var metric = new CalculatedFieldDef("n", "((SUM(pieces)))");
+        var share = new CalculatedFieldDef("share", "n / NULLIF(SUM(n) OVER (), 0)");
+        request.setCalculatedFields(List.of(metric, share));
+        String lookup = builder.build(createContext(request)).toCacheKey();
+        assertNotNull(lookup);
+        assertNull(metric.getCompiledExp());
+        CalculatedFieldService.compiledExpression(metric);
+        assertEquals(lookup, builder.build(createContext(request)).toCacheKey());
+        request.setCalculatedFields(List.of(metric));
+        request.setPostAggregateCalculations(List.of(
+                new PostAggregateCalculationDef("share", "ratioToTotal", "n", "grandTotal", "ratio")));
+        assertEquals(lookup, builder.build(createContext(request)).toCacheKey());
+        metric.setExpression("MAX(pieces)");
+        assertNotEquals(lookup, builder.build(createContext(request)).toCacheKey());
     }
 
     private SliceRequestDef condition(String field, Object value) {

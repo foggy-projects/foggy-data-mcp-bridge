@@ -269,6 +269,24 @@ class QueryCacheSemanticsTest {
         assertTrue(same.getCacheConfig().isL1CacheHit(), "Repeated cumulative sum should hit L1");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void parenthesizedRatioMatchesUncachedQueryOnBothCacheLayers(boolean l1) {
+        Supplier<DbQueryRequestDef> query = () -> {
+            var r = request("warehouse", "((SUM(pieces))) AS n", "share");
+            r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("share", "ratio_to_total(n)"))));
+            return r;
+        };
+        var control = run(query.get(), 0, 10, false, false);
+        var cold = run(query.get(), 0, 10, l1, !l1);
+        var warm = run(query.get(), 0, 10, l1, !l1);
+        assertEquals(2, control.getPagingResult().getItems().size());
+        assertEquals(control.getPagingResult().getItems(), cold.getPagingResult().getItems());
+        assertEquals(control.getPagingResult().getItems(), warm.getPagingResult().getItems());
+        assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+    }
+
     @Test void l1ReusesPostAggregateShorthandAfterNormalization() {
         for (int i = 0; i < 2; i++) {
             var query = request("warehouse", "SUM(pieces) AS n", "stat");

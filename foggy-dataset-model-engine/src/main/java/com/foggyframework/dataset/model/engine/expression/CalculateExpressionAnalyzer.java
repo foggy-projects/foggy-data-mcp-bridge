@@ -26,34 +26,7 @@ public final class CalculateExpressionAnalyzer {
     }
 
     public static boolean containsCalculate(Exp exp) {
-        Exp node = unwrap(exp);
-        if (node == null) {
-            return false;
-        }
-        if (node instanceof SqlCalculateExp) {
-            return true;
-        }
-        if (node instanceof SqlBinaryExp binary) {
-            return containsCalculate(binary.getLeft()) || containsCalculate(binary.getRight());
-        }
-        if (node instanceof SqlUnaryExp unary) {
-            return containsCalculate(unary.getOperand());
-        }
-        if (node instanceof SqlFunctionExp function) {
-            for (Exp arg : function.getArgs()) {
-                if (containsCalculate(arg)) {
-                    return true;
-                }
-            }
-        }
-        if (node instanceof SqlListExp list) {
-            for (Exp item : list.getItems()) {
-                if (containsCalculate(item)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return SqlExpressionAnalysis.analyze(exp).hasCalculate();
     }
 
     private static void validateNoNestedCalculate(Exp exp, int depth) {
@@ -156,14 +129,6 @@ public final class CalculateExpressionAnalyzer {
     }
 
     private static Exp unwrap(Exp exp) {
-        Exp current = exp;
-        while (current instanceof SqlExpHolder) {
-            Exp inner = ((SqlExpHolder) current).getInnerSqlExp();
-            if (inner == null || inner == current) {
-                break;
-            }
-            current = inner;
-        }
-        return current;
+        return SqlExpressionAnalysis.unwrap(exp);
     }
 }

@@ -8,10 +8,9 @@ import com.foggyframework.dataset.model.engine.compose.schema.ColumnAliasParts;
 import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
 import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
 import com.foggyframework.dataset.model.engine.expression.InlineExpressionParser;
-import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlBinaryExp;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlUnaryExp;
 import com.foggyframework.dataset.model.engine.query_model.PredefinedCalculatedFieldInjector;
 import com.foggyframework.dataset.model.engine.query_model.QueryModelSupport;
 import com.foggyframework.dataset.model.spi.DbDimension;
@@ -157,33 +156,18 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                 calcFieldDef.setName(alias);
                 calcFieldDef.setOrigin(CalculatedFieldDef.Origin.INLINE_EXPRESSION);
 
-                // 通过 AST 分析检测聚合函数，填充 agg 字段，并存储编译后的 AST
-                AggregateAnalysisResult aggResult = analyzeAggregateByAst(inlineExp.getExpression(), calcFieldDef);
-
-                if (aggResult.hasAggregate && !predefinedFormulaByName.isEmpty()) {
-                    try {
-                        Set<String> deps = CalculatedFieldService.resolveBaseColumnReferences(inlineExp.getExpression(), Collections.emptyMap());
-                        for (String dep : deps) {
-                            CalculatedFieldDef predefined = predefinedFormulaByName.get(dep);
-                            if (isAggregateUnsafePredefinedCalculatedField(predefined)) {
-                                throw new IllegalArgumentException(
-                                        "ILLEGAL_DOUBLE_AGGREGATION: Cannot wrap predefined"
-                                                + " calculated field '"
-                                                + dep
-                                                + "' in an aggregate function.");
-                            }
-                        }
-                    } catch (IllegalArgumentException e) {
-                        throw e;
-                    } catch (Exception e) {
-                        // ignore parsing errors here, fail-closed downstream
-                    }
-                }
-
-                // 保持表达式原样
                 calcFieldDef.setExpression(inlineExp.getExpression());
-                if (aggResult.hasAggregate) {
-                    calcFieldDef.setAgg(aggResult.aggregationType);
+                SqlExpressionAnalysis analysis = analyzeForGrouping(calcFieldDef);
+                if (analysis.hasAggregate()) {
+                    for (var use : analysis.columnUses()) {
+                        if (use.aggregateArgument() && isAggregateUnsafePredefinedCalculatedField(
+                                predefinedFormulaByName.get(use.name()))) {
+                            throw new IllegalArgumentException(
+                                    "ILLEGAL_DOUBLE_AGGREGATION: Cannot wrap predefined calculated field '"
+                                            + use.name() + "' in an aggregate function.");
+                        }
+                    }
+                    calcFieldDef.setAgg(analysis.singleAggregateType());
                     aggregateExpressions.add(alias);
                 }
 
@@ -267,18 +251,14 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
                                 calcFieldDef.getName(), calcFieldDef.getAgg());
                     }
                 } else if (calcFieldDef.getExpression() != null) {
-                    // 如果没有显式 agg，通过 AST 分析检测表达式中的聚合函数
-                    AggregateAnalysisResult aggResult = analyzeAggregateByAst(calcFieldDef.getExpression(), calcFieldDef);
-                    if (aggResult.hasAggregate) {
+                    SqlExpressionAnalysis analysis = analyzeForGrouping(calcFieldDef);
+                    if (analysis.hasAggregate()) {
                         aggregateExpressions.add(calcFieldDef.getName());
                     }
-                    if (aggResult.hasAggregate && aggResult.aggregationType != null) {
-                        calcFieldDef.setAgg(aggResult.aggregationType);
-                        result.getColumnAggregations().put(calcFieldDef.getName(), aggResult.aggregationType);
-                        if (log.isDebugEnabled()) {
-                            log.debug("通过 AST 分析识别预定义 calculatedField 聚合列: '{}' -> agg='{}'",
-                                    calcFieldDef.getName(), aggResult.aggregationType);
-                        }
+                    String agg = analysis.singleAggregateType();
+                    if (agg != null) {
+                        calcFieldDef.setAgg(agg);
+                        result.getColumnAggregations().put(calcFieldDef.getName(), agg);
                     }
                 }
             }
@@ -330,9 +310,8 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
             return false;
         }
 
-        CalculatedFieldDef temp = new CalculatedFieldDef();
-        AggregateAnalysisResult aggResult = analyzeAggregateByAst(predefined.getExpression(), temp);
-        return aggResult.hasAggregate;
+        // Do not write request compilation state onto a model-owned definition.
+        return analyzeForGrouping(new CalculatedFieldDef(predefined.getName(), predefined.getExpression())).hasAggregate();
     }
 
     /**
@@ -406,11 +385,7 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
             return null;
         }
 
-        // 解包 SqlExpHolder
-        Exp innerExp = exp;
-        if (exp instanceof SqlExpHolder) {
-            innerExp = ((SqlExpHolder) exp).getInnerSqlExp();
-        }
+        Exp innerExp = SqlExpressionAnalysis.unwrap(exp);
 
         // 顶层是四则运算 → 默认 SUM
         if (innerExp instanceof SqlBinaryExp) {
@@ -440,166 +415,16 @@ public class InlineExpressionPreprocessStep implements DataSetResultStep {
         return null;
     }
 
-    /**
-     * 通过 AST 分析检测表达式中的聚合函数
-     * <p>
-     * 比正则更精确，可以检测到嵌套的聚合函数，如 "sum(a) + count(*)"。
-     * 同时将编译后的 AST 存储到 calcFieldDef.compiledExp 中供后续复用。
-     * </p>
-     *
-     * @param expression   表达式字符串
-     * @param calcFieldDef 计算字段定义，用于存储编译后的 AST
-     * @return 聚合分析结果
-     */
-    private AggregateAnalysisResult analyzeAggregateByAst(String expression, CalculatedFieldDef calcFieldDef) {
-        if (expression == null || expression.isEmpty()) {
-            return AggregateAnalysisResult.NONE;
-        }
-
+    /** Special result-stage syntax is normalized later. A parse failure supplies no grouping facts. */
+    private SqlExpressionAnalysis analyzeForGrouping(CalculatedFieldDef field) {
+        Exp expression;
         try {
-            // 使用 CalculatedFieldService 的共享解析器编译表达式
-            Exp exp = CalculatedFieldService.compileExpression(expression);
-
-            // 存储编译后的 AST 供后续 CalculatedFieldService 复用
-            calcFieldDef.setCompiledExp(exp);
-
-            // 遍历 AST 检测聚合函数
-            AggregateVisitor visitor = new AggregateVisitor();
-            visitExp(exp, visitor);
-
-            return visitor.toResult();
-        } catch (Exception e) {
-            // 解析失败时回退到简单检测（不存储 AST，后续会重新编译）
-            if (log.isDebugEnabled()) {
-                log.debug("AST 分析失败，回退到简单检测: {}", e.getMessage());
-            }
-            return fallbackAggregateDetection(expression);
+            expression = CalculatedFieldService.compiledExpression(field);
+        } catch (RuntimeException deferred) {
+            log.debug("Deferring expression validation for field {}", field.getName());
+            expression = null;
         }
-    }
-
-    /**
-     * 遍历 AST 节点检测聚合函数
-     * <p>
-     * 处理各种 AST 类型：
-     * <ul>
-     *     <li>SqlFunctionExp - 直接的函数表达式</li>
-     *     <li>SqlBinaryExp - 二元运算表达式</li>
-     *     <li>SqlUnaryExp - 一元运算表达式</li>
-     *     <li>SqlExpHolder - 包装类（SqlExpWrapper、SqlExpFunCallWrapper）</li>
-     * </ul>
-     * </p>
-     */
-    private void visitExp(Exp exp, AggregateVisitor visitor) {
-        if (exp == null) {
-            return;
-        }
-
-        // 检查是否是 SqlFunctionExp
-        if (exp instanceof SqlFunctionExp) {
-            SqlFunctionExp funcExp = (SqlFunctionExp) exp;
-            String funcName = funcExp.getFunctionName().toUpperCase();
-
-            if (AllowedFunctions.isAggregateFunction(funcName)) {
-                visitor.hasAggregate = true;
-                visitor.aggregateCount++;
-                if (visitor.firstAggregateType == null) {
-                    visitor.firstAggregateType = funcName;
-                }
-            }
-
-            // 递归检查参数
-            if (funcExp.getArgs() != null) {
-                for (Exp arg : funcExp.getArgs()) {
-                    visitExp(arg, visitor);
-                }
-            }
-            return;
-        }
-
-        // 检查 SqlBinaryExp
-        if (exp instanceof SqlBinaryExp) {
-            SqlBinaryExp binaryExp = (SqlBinaryExp) exp;
-            visitExp(binaryExp.getLeft(), visitor);
-            visitExp(binaryExp.getRight(), visitor);
-            return;
-        }
-
-        // 检查 SqlUnaryExp
-        if (exp instanceof SqlUnaryExp) {
-            SqlUnaryExp unaryExp = (SqlUnaryExp) exp;
-            visitExp(unaryExp.getOperand(), visitor);
-            return;
-        }
-
-        // 检查 SqlExpHolder (SqlExpWrapper, SqlExpFunCallWrapper)
-        if (exp instanceof SqlExpHolder) {
-            visitExp(((SqlExpHolder) exp).getInnerSqlExp(), visitor);
-        }
-    }
-
-    /**
-     * 简单的聚合函数检测（回退方案）
-     */
-    private AggregateAnalysisResult fallbackAggregateDetection(String expression) {
-        String upper = expression.toUpperCase();
-        String[] aggregates = {"SUM", "AVG", "COUNT", "COUNTD", "COUNT_DISTINCT", "MAX", "MIN",
-                "STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP"};
-
-        String foundType = null;
-        int count = 0;
-
-        for (String agg : aggregates) {
-            if (upper.contains(agg + "(")) {
-                count++;
-                if (foundType == null) {
-                    foundType = agg;
-                }
-            }
-        }
-
-        if (count == 0) {
-            return AggregateAnalysisResult.NONE;
-        }
-
-        return new AggregateAnalysisResult(true, count == 1 ? foundType : null);
-    }
-
-    /**
-     * 聚合函数访问器（用于 AST 遍历时收集聚合信息）
-     */
-    private static class AggregateVisitor {
-        boolean hasAggregate;
-        int aggregateCount;
-        String firstAggregateType;
-
-        /**
-         * 转换为分析结果
-         * @return 聚合分析结果，如果有多个聚合函数则 aggregationType 为 null
-         */
-        AggregateAnalysisResult toResult() {
-            if (!hasAggregate) {
-                return AggregateAnalysisResult.NONE;
-            }
-            return new AggregateAnalysisResult(
-                    true,
-                    aggregateCount == 1 ? firstAggregateType : null
-            );
-        }
-    }
-
-    /**
-     * 聚合分析结果（不可变）
-     */
-    private static class AggregateAnalysisResult {
-        static final AggregateAnalysisResult NONE = new AggregateAnalysisResult(false, null);
-
-        final boolean hasAggregate;
-        final String aggregationType;
-
-        AggregateAnalysisResult(boolean hasAggregate, String aggregationType) {
-            this.hasAggregate = hasAggregate;
-            this.aggregationType = aggregationType;
-        }
+        return SqlExpressionAnalysis.analyze(expression);
     }
 
     /**

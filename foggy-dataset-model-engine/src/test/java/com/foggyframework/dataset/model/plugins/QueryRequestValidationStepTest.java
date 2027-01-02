@@ -2,6 +2,7 @@ package com.foggyframework.dataset.model.plugins;
 
 import com.foggyframework.dataset.client.domain.PagingRequest;
 import com.foggyframework.dataset.model.def.query.request.*;
+import com.foggyframework.dataset.model.engine.expression.QueryCalculationException;
 import com.foggyframework.dataset.model.engine.formula.SqlFormulaService;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.plugins.result_set_filter.QueryRequestValidationStep;
@@ -360,6 +361,30 @@ class QueryRequestValidationStepTest {
             assertTrue(exception.getMessage().contains("POST_AGGREGATE_CALCULATED_FIELD_UNSUPPORTED"));
             assertTrue(exception.getMessage().contains(entry.getKey()));
         }
+    }
+
+    @Test
+    void invalidScalarPreservesItsSourcePathWhenAnotherColumnIsAggregated() {
+        var request = groupedTeamSalesRequest("broken");
+        var field = new CalculatedFieldDef("broken", "amountTotal + (");
+        field.setSourcePath("columns[3]");
+        request.setCalculatedFields(List.of(field));
+        var error = assertThrows(QueryCalculationException.class, () -> validationStep.beforeQuery(createContext(request)));
+        assertEquals("CALCULATED_FIELD_EXPRESSION_INVALID", error.getCode());
+        assertEquals("columns[3].expression", error.getPath());
+    }
+
+    @Test
+    void quotedWindowAliasDoesNotExemptAGenuineGroupedDependency() {
+        var request = groupedTeamSalesRequest("adjusted");
+        var window = new CalculatedFieldDef("previous", "LAG(teamSales)");
+        window.setPartitionBy(List.of("salesTeam$id"));
+        var adjusted = new CalculatedFieldDef("adjusted", "IF('previous' == 'previous', teamSales, 0)");
+        request.setCalculatedFields(List.of(window, adjusted));
+        var error = assertThrows(RuntimeException.class, () -> validationStep.beforeQuery(createContext(request)));
+        assertTrue(error.getMessage().contains("POST_AGGREGATE_CALCULATED_FIELD_UNSUPPORTED"));
+        adjusted.setExpression("teamSales - previous");
+        assertDoesNotThrow(() -> validationStep.beforeQuery(createContext(request)));
     }
 
     @Test

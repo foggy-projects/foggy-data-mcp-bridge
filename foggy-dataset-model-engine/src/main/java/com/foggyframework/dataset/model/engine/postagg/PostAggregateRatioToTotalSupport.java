@@ -4,11 +4,9 @@ import com.foggyframework.core.utils.StringUtils;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
-import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
 import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
 import com.foggyframework.dataset.model.engine.expression.InlineExpressionParser;
-import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.fsscript.parser.spi.Exp;
 
 import java.util.LinkedHashSet;
@@ -32,6 +30,16 @@ public final class PostAggregateRatioToTotalSupport {
     private PostAggregateRatioToTotalSupport() {
     }
 
+    // Diagnostic only, after both the special grammar and the scalar compiler have rejected the input.
+    private static final Pattern UNSUPPORTED_RESULT_SYNTAX = Pattern.compile(
+            "(?i)\\b(?:over|rank_by|rankBy|rank_desc|rankDesc|ratio_to_total|ratioToTotal|cumulative_sum|"
+                    + "cumulativeSum|cumulative_ratio_to_total|cumulativeRatioToTotal)\\s*\\(");
+
+    public static String invalidExpressionCode(String expression) {
+        return UNSUPPORTED_RESULT_SYNTAX.matcher(expression).find()
+                ? "POST_AGGREGATE_CALCULATED_FIELD_UNSUPPORTED" : "CALCULATED_FIELD_EXPRESSION_INVALID";
+    }
+
     /** Resolve the outer call, including expressions such as SUM(IF(...)). */
     public static Set<String> selectedAggregateAliases(List<String> columns) {
         Set<String> aliases = new LinkedHashSet<>();
@@ -50,6 +58,7 @@ public final class PostAggregateRatioToTotalSupport {
         if (queryRequest.getCalculatedFields() != null) {
             for (CalculatedFieldDef field : queryRequest.getCalculatedFields()) {
                 if (field != null && StringUtils.isNotEmpty(field.getName())
+                        && !hasWindowClause(field)
                         && isAggregateExpression(field.getExpression(), field.getCompiledExp())) {
                     aliases.add(field.getName());
                 }
@@ -61,20 +70,25 @@ public final class PostAggregateRatioToTotalSupport {
     private static boolean isAggregateExpression(String expression, Exp compiled) {
         if (StringUtils.isEmpty(expression)) return false;
         if (compiled == null) {
-            int open = expression.indexOf('(');
-            if (open <= 0 || !AllowedFunctions.isAggregateFunction(expression.substring(0, open).trim())) {
+            try {
+                compiled = CalculatedFieldService.compileExpression(expression);
+            } catch (RuntimeException deferred) {
+                // This discovery pass also sees post-aggregate sugar and unvalidated request fields.
+                // Leave normalization and typed failures to the corresponding processor.
                 return false;
             }
-            compiled = CalculatedFieldService.compileExpression(expression);
         }
-        if (compiled instanceof SqlExpHolder holder) compiled = holder.getInnerSqlExp();
-        return compiled instanceof SqlFunctionExp call && AllowedFunctions.isAggregateFunction(call.getFunctionName());
+        return SqlExpressionAnalysis.isRootAggregate(compiled);
+    }
+
+    private static boolean hasWindowClause(CalculatedFieldDef field) {
+        return field.getPartitionBy() != null || field.getWindowOrderBy() != null
+                || StringUtils.isNotEmpty(field.getWindowFrame());
     }
 
     public static PostAggregateCalculationDef toCalculation(CalculatedFieldDef field, Set<String> aggregateAliases) {
         // RANK() with an explicit window has its own partition and ordering semantics.
-        if (field.getPartitionBy() != null || field.getWindowOrderBy() != null
-                || StringUtils.isNotEmpty(field.getWindowFrame())) return null;
+        if (hasWindowClause(field)) return null;
         return toCalculation(field.getName(), field.getExpression(), aggregateAliases);
     }
 

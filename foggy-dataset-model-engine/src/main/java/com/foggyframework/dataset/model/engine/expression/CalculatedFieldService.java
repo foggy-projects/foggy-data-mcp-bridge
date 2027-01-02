@@ -4,14 +4,7 @@ import com.foggyframework.core.ex.RX;
 import com.foggyframework.core.utils.StringUtils;
 import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlBinaryExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlCalculateExp;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlColumnRefExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlFunctionExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlListExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlRemoveExp;
-import com.foggyframework.dataset.model.engine.expression.sql.SqlUnaryExp;
-import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.dataset.model.spi.JdbcQueryModel;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
@@ -25,7 +18,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationContext;
 
 import java.util.*;
-import java.util.regex.Pattern;
 
 /**
  * 计算字段服务（工具类）
@@ -45,10 +37,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 public final class CalculatedFieldService {
-
-    private static final Pattern AGGREGATE_FUNCTION_CALL = Pattern.compile(
-            "\\b(sum|avg|count|countd|count_distinct|min|max|stddev_pop|stddev_samp|var_pop|var_samp)\\s*\\(",
-            Pattern.CASE_INSENSITIVE);
 
     /**
      * 共享的表达式解析器（线程安全）
@@ -126,18 +114,7 @@ public final class CalculatedFieldService {
         // 2. 分析每个字段的依赖（只关心对其他 calculatedField 的依赖）
         Map<String, Set<String>> dependencies = new LinkedHashMap<>();
         for (CalculatedFieldDef field : calculatedFields) {
-            // 确保表达式已编译
-            Exp compiledExp = field.getCompiledExp();
-            if (compiledExp == null && field.getExpression() != null) {
-                compiledExp = compileExpression(field.getExpression());
-                field.setCompiledExp(compiledExp);
-            }
-
-            // 提取依赖
-            Set<String> refs = new HashSet<>();
-            if (compiledExp != null) {
-                extractColumnReferences(compiledExp, refs);
-            }
+            Set<String> refs = SqlExpressionAnalysis.analyze(compiledExpression(field)).columns();
 
             if (field.getPartitionBy() != null) refs.addAll(field.getPartitionBy());
             if (field.getWindowOrderBy() != null) field.getWindowOrderBy().forEach(order -> refs.add(order.getField()));
@@ -252,10 +229,7 @@ public final class CalculatedFieldService {
         if (expression == null || expression.trim().isEmpty()) {
             return Collections.emptySet();
         }
-        Exp compiled = compileExpression(expression);
-        Set<String> refs = new LinkedHashSet<>();
-        extractColumnReferences(compiled, refs);
-        return Collections.unmodifiableSet(refs);
+        return Collections.unmodifiableSet(SqlExpressionAnalysis.analyze(compileExpression(expression)).columns());
     }
 
     /**
@@ -323,44 +297,17 @@ public final class CalculatedFieldService {
      * @param refs 收集到的列名集合
      */
     public static void extractColumnReferences(Exp exp, Set<String> refs) {
-        if (exp == null) {
-            return;
-        }
+        refs.addAll(SqlExpressionAnalysis.analyze(exp).columns());
+    }
 
-        // 处理包装器类型（SqlExpWrapper, SqlExpFunCallWrapper 等）
-        if (exp instanceof SqlExpHolder) {
-            extractColumnReferences(((SqlExpHolder) exp).getInnerSqlExp(), refs);
-            return;
+    /** Compile once on a request-local field. Replacing its source invalidates the compiled tree. */
+    public static Exp compiledExpression(CalculatedFieldDef field) {
+        Exp compiled = field.getCompiledExp();
+        if (compiled == null && StringUtils.isNotEmpty(field.getExpression())) {
+            compiled = compileExpression(field.getExpression());
+            field.setCompiledExp(compiled);
         }
-
-        if (exp instanceof SqlColumnRefExp) {
-            refs.add(((SqlColumnRefExp) exp).getColumnName());
-        } else if (exp instanceof SqlBinaryExp) {
-            SqlBinaryExp binary = (SqlBinaryExp) exp;
-            extractColumnReferences(binary.getLeft(), refs);
-            extractColumnReferences(binary.getRight(), refs);
-        } else if (exp instanceof SqlUnaryExp) {
-            extractColumnReferences(((SqlUnaryExp) exp).getOperand(), refs);
-        } else if (exp instanceof SqlFunctionExp) {
-            for (Exp arg : ((SqlFunctionExp) exp).getArgs()) {
-                extractColumnReferences(arg, refs);
-            }
-        } else if (exp instanceof SqlCalculateExp) {
-            for (Exp arg : ((SqlCalculateExp) exp).getArgs()) {
-                extractColumnReferences(arg, refs);
-            }
-        } else if (exp instanceof SqlRemoveExp) {
-            for (String field : ((SqlRemoveExp) exp).getFieldNames()) {
-                refs.add(field);
-            }
-        } else if (exp instanceof SqlListExp) {
-            // IN / NOT IN 的 RHS 列表。典型内容是字面量（SqlLiteralExp 会自动忽略），
-            // 但也允许 `x in (col1, col2)` 这种列组合场景，此时 col1 / col2 需要被收为依赖。
-            for (Exp item : ((SqlListExp) exp).getItems()) {
-                extractColumnReferences(item, refs);
-            }
-        }
-        // SqlLiteralExp 不包含列引用，忽略
+        return compiled;
     }
 
     /**
@@ -380,23 +327,12 @@ public final class CalculatedFieldService {
         RX.hasText(fieldDef.getExpression(), "CALCULATED_FIELD_EXPRESSION_INVALID: calculatedFields['"
                 + fieldDef.getName() + "'].expression is required.");
 
-        // 检查名称是否已存在
-        if (context.hasColumn(fieldDef.getName()) && !isInlineAggregateAlias(fieldDef)) {
-            throw RX.throwAUserTip("CALCULATED_FIELD_NAME_COLLISION: 计算字段名称已存在: "
-                    + fieldDef.getName()
-                    + "。请更换 calculatedFields.name，或直接在 columns 中引用已有字段。");
+        if (context.hasColumn(fieldDef.getName())) {
+            validateExistingName(fieldDef, SqlExpressionAnalysis.analyze(compiledExpression(fieldDef)));
         }
 
         try {
-            // 1. 获取或编译表达式 AST
-            // 如果 InlineExpressionPreprocessStep 已经预编译，则复用
-            Exp compiledExp = fieldDef.getCompiledExp();
-            if (compiledExp == null) {
-                compiledExp = compileExpression(fieldDef.getExpression());
-                fieldDef.setCompiledExp(compiledExp);
-            } else if (log.isDebugEnabled()) {
-                log.debug("Reusing pre-compiled AST for field: {}", fieldDef.getName());
-            }
+            Exp compiledExp = compiledExpression(fieldDef);
             CalculateExpressionAnalyzer.validate(compiledExp);
 
             // 2. 执行表达式得到 SQL 片段
@@ -454,14 +390,13 @@ public final class CalculatedFieldService {
         }
     }
 
-    private static boolean isInlineAggregateAlias(CalculatedFieldDef fieldDef) {
-        return fieldDef.getOrigin() == CalculatedFieldDef.Origin.INLINE_EXPRESSION
-                && (StringUtils.isNotEmpty(fieldDef.getAgg()) || hasAggregateFunctionCall(fieldDef));
-    }
-
-    private static boolean hasAggregateFunctionCall(CalculatedFieldDef fieldDef) {
-        return fieldDef.getExpression() != null
-                && AGGREGATE_FUNCTION_CALL.matcher(fieldDef.getExpression()).find();
+    static void validateExistingName(CalculatedFieldDef field, SqlExpressionAnalysis analysis) {
+        // An inferred agg on an arithmetic expression does not grant permission to shadow a column.
+        if (field.getOrigin() != CalculatedFieldDef.Origin.INLINE_EXPRESSION || !analysis.hasAggregate()) {
+            throw RX.throwAUserTip("CALCULATED_FIELD_NAME_COLLISION: 计算字段名称已存在: "
+                    + field.getName()
+                    + "。请更换 calculatedFields.name，或直接在 columns 中引用已有字段。");
+        }
     }
 
     /**
