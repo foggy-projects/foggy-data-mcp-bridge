@@ -4,6 +4,7 @@ import com.foggyframework.dataset.model.engine.expression.CalculateQueryContext;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
+import com.foggyframework.dataset.model.spi.DbColumn;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.exp.AbstractExp;
@@ -11,9 +12,13 @@ import com.foggyframework.fsscript.parser.spi.Exp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -65,15 +70,34 @@ public class SqlCalculateExp extends AbstractExp<String> {
             throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED");
         }
 
-        List<String> groupByFields = dedupe(calculateCtx.getGroupByFields());
-        Set<String> groupBySet = new LinkedHashSet<>(groupByFields);
+        Map<String, DbQueryColumn> groupKeys = new LinkedHashMap<>();
+        for (String field : calculateCtx.getGroupByFields()) {
+            groupKeys.computeIfAbsent(field, ctx::resolveColumn);
+        }
+        // Eligibility is name-based. Only after validation can direct renames of the
+        // same bound key (including its join path) share a partition identity.
+        Set<DbColumn> removed = Collections.newSetFromMap(new IdentityHashMap<>());
         for (String removeField : removeFields) {
-            if (!groupBySet.contains(removeField)) {
+            DbQueryColumn column = groupKeys.get(removeField);
+            if (column == null) {
                 throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED: " + removeField);
             }
-            if (containsField(calculateCtx.getSystemSliceFields(), removeField)
-                    || isConstrained(ctx.resolveColumn(removeField), calculateCtx.getSystemSliceFields())) {
-                throw new IllegalArgumentException("CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED: " + removeField);
+            removed.add(ctx.getGroupAggregations().projection(column).source());
+        }
+
+        List<DbQueryColumn> remaining = new ArrayList<>();
+        Set<DbColumn> retained = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var entry : groupKeys.entrySet()) {
+            String field = entry.getKey();
+            DbQueryColumn column = entry.getValue();
+            DbColumn source = ctx.getGroupAggregations().projection(column).source();
+            if (removed.contains(source)) {
+                if (containsField(calculateCtx.getSystemSliceFields(), field)
+                        || isConstrained(column, calculateCtx.getSystemSliceFields())) {
+                    throw new IllegalArgumentException("CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED: " + field);
+                }
+            } else if (retained.add(source)) {
+                remaining.add(column);
             }
         }
 
@@ -83,22 +107,14 @@ public class SqlCalculateExp extends AbstractExp<String> {
             throw new IllegalArgumentException("CALCULATE_EXPR_UNSUPPORTED");
         }
 
-        List<String> remaining = new ArrayList<>();
-        for (String groupBy : groupByFields) {
-            if (!removeFields.contains(groupBy)) {
-                remaining.add(groupBy);
-            }
-        }
-
         Set<DbQueryColumn> refs = new LinkedHashSet<>(aggregateFragment.getReferencedColumns());
         List<String> partitionSqls = new ArrayList<>();
-        for (String field : remaining) {
-            DbQueryColumn col = ctx.resolveColumn(field);
+        for (DbQueryColumn col : remaining) {
             refs.add(col);
             partitionSqls.add(col.getDeclare(ctx.getAppCtx(), ctx.getAlias(col), ctx.getDialect()));
         }
         for (String field : removeFields) {
-            refs.add(ctx.resolveColumn(field));
+            refs.add(groupKeys.get(field));
         }
 
         String over = partitionSqls.isEmpty()

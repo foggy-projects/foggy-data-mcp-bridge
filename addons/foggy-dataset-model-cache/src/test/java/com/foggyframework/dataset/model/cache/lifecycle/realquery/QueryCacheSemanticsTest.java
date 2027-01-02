@@ -306,6 +306,33 @@ class QueryCacheSemanticsTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    void removingWarehouseAliasAlsoRemovesProjectedSourceOnBothCacheLayers(boolean l1) {
+        Supplier<DbQueryRequestDef> query = () -> {
+            var r = request("warehouse", "warehouse AS wh", "totalWeight");
+            var key = new GroupRequestDef();
+            key.setField("wh");
+            r.setGroupBy(List.of(key));
+            r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("totalWeight",
+                    "CALCULATE(SUM(weight), REMOVE(wh))"))));
+            return r;
+        };
+        var control = run(query.get(), 0, 10, false, false);
+        var cold = run(query.get(), 0, 10, l1, !l1);
+        var warm = run(query.get(), 0, 10, l1, !l1);
+        for (var result : List.of(control, cold, warm)) {
+            assertEquals(2L, result.getPagingResult().getTotal());
+            for (Object item : result.getPagingResult().getItems()) {
+                var row = (Map<?, ?>) item;
+                assertEquals(row.get("wh"), row.get("warehouse"));
+                assertEquals(52, ((Number) row.get("totalWeight")).intValue());
+            }
+        }
+        assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     void calculateIgnoresTheGroupedMeasureOnColdAndWarmQueries(boolean l1) {
         Supplier<DbQueryRequestDef> query = () -> {
             var r = request("warehouse", "weight", "totalWeight");

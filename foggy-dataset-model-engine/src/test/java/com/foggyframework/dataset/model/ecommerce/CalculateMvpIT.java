@@ -356,6 +356,20 @@ class CalculateMvpIT extends EcommerceTestSupport {
     }
 
     @Test
+    void removingOneNameCannotDiscardAProtectedSiblingProjection() {
+        assumeGroupedAggregateWindowSupported();
+        var request = baseRequest(List.of("kind", "otherKind", "badTotal"), List.of("kind", "otherKind"),
+                List.of(new CalculatedFieldDef("badTotal", "CALCULATE(SUM(salesAmount), REMOVE(kind))"),
+                        new CalculatedFieldDef("kind", "customer$customerType"),
+                        new CalculatedFieldDef("otherKind", "customer$customerType")));
+        var context = new ModelResultContext();
+        context.setRequest(PagingRequest.buildPagingRequest(request, 100));
+        context.setSystemSlice(List.of(new SliceRequestDef("otherKind", "=", "会员")));
+        assertExceptionContains(assertThrows(RuntimeException.class, () -> analyze(context)),
+                "CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED");
+    }
+
+    @Test
     @DisplayName("嵌套 CALCULATE 被结构分析器拒绝")
     void nestedCalculateIsRejected() {
         DbQueryRequestDef request = baseRequest(

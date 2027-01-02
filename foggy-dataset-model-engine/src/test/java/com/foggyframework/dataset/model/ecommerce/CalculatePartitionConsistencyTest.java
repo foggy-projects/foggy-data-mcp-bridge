@@ -95,6 +95,66 @@ class CalculatePartitionConsistencyTest extends EcommerceTestSupport {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void removingOneWarehouseKeyRemovesItsDirectRenamesInEitherOrder(boolean total) {
+        for (var columns : List.of(
+                List.of("warehouse AS wh"),
+                List.of("warehouse", "warehouse AS wh"),
+                List.of("warehouse AS wh", "warehouse"),
+                List.of("warehouse AS wh", "warehouse AS wh2"))) {
+            var r = request(total, "wh", "totalN");
+            r.getColumns().addAll(0, columns);
+            r.setGroupBy(List.of(new GroupByItem("wh", null)));
+            if (!supportsWindowFunctions()) {
+                reject(r, "CALCULATE_WINDOW_UNSUPPORTED");
+                continue;
+            }
+            var result = execute(r);
+            assertEquals(2, result.getItems().size());
+            if (total) assertEquals(2L, result.getTotal());
+            var byWarehouse = new TreeMap<String, Integer>();
+            for (var row : result.getItems()) {
+                assertEquals(columns.size() + 1, row.size());
+                for (var field : row.keySet()) {
+                    if (!field.equals("totalN")) assertEquals(row.get("wh"), row.get(field));
+                }
+                byWarehouse.put((String) row.get("wh"), number(row, "totalN"));
+            }
+            assertEquals(Map.of("A", 12, "B", 12), byWarehouse, columns::toString);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"wh", "warehouse", "wh, warehouse"})
+    void duplicateExplicitKeysAreRemovedTogetherButOtherDimensionsSurvive(String removed) {
+        var r = request(true, removed, "warehouse AS wh", "warehouse", "orderPieces", "totalN");
+        r.setGroupBy(List.of(new GroupByItem("warehouse", null), new GroupByItem("wh", null),
+                new GroupByItem("orderPieces", null)));
+        if (!supportsWindowFunctions()) {
+            reject(r, "CALCULATE_WINDOW_UNSUPPORTED");
+            return;
+        }
+        var result = execute(r);
+        assertEquals(3L, result.getTotal());
+        assertEquals(3, result.getItems().size());
+        for (var row : result.getItems()) {
+            assertEquals(number(row, "orderPieces") == 2 ? 4 : 8, number(row, "totalN"));
+        }
+    }
+
+    @Test void removingAnAliasPreservesADerivedGroupingExpression() {
+        var r = request(true, "wh", "warehouse AS wh", "warehouse", "IF(id>2,1,0) AS bucket", "totalN");
+        r.setGroupBy(List.of(new GroupByItem("wh", null), new GroupByItem("bucket", null)));
+        if (!supportsWindowFunctions()) {
+            reject(r, "CALCULATE_WINDOW_UNSUPPORTED");
+            return;
+        }
+        var result = execute(r);
+        assertEquals(3L, result.getTotal());
+        for (var row : result.getItems()) assertEquals(6, number(row, "totalN"));
+    }
+
     @Test void explicitGroupKeyOverridesTheModelDefaultMax() {
         var r = request(true, "warehouse", "warehouse", "orderPieces", "totalN");
         r.setGroupBy(List.of(new GroupByItem("warehouse", null), new GroupByItem("orderPieces", null)));
