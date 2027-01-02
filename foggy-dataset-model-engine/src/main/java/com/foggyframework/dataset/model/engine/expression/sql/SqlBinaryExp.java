@@ -40,17 +40,8 @@ public class SqlBinaryExp extends AbstractExp<String> {
                     left.getClass().getName(), right.getClass().getName(), operator);
         }
 
-        Object leftResult = left.evalResult(evaluator);
-        Object rightResult = right.evalResult(evaluator);
-
-        if (log.isDebugEnabled()) {
-            log.debug("SqlBinaryExp.evalValue: leftResult.type={}, rightResult.type={}",
-                    leftResult != null ? leftResult.getClass().getName() : "null",
-                    rightResult != null ? rightResult.getClass().getName() : "null");
-        }
-
-        SqlFragment leftFrag = (SqlFragment) leftResult;
-        SqlFragment rightFrag = (SqlFragment) rightResult;
+        SqlFragment leftFrag = SqlLiteralExp.operand(left, evaluator);
+        SqlFragment rightFrag = SqlLiteralExp.operand(right, evaluator);
 
         // 转换运算符（FSScript → SQL）
         String sqlOperator = AllowedFunctions.toSqlOperator(operator);

@@ -743,6 +743,29 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void nullAliasesPreserveAggregateSemanticsOnCacheHits(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            var r = request("n", "v");
+            r.setCalculatedFields(List.of(new CalculatedFieldDef("nil", "NULL"),
+                    new CalculatedFieldDef("n", "COUNT(nil)"), new CalculatedFieldDef("v", "AVG(nil)")));
+            var result = run(r, 0, 10, l1, !l1);
+            assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+            var row = (Map<?, ?>) result.getPagingResult().getItems().get(0);
+            assertEquals(0L, ((Number) row.get("n")).longValue());
+            assertTrue(row.containsKey("v"));
+            assertNull(row.get("v"));
+            for (String expr : List.of("MAX(nil)", "SUM(IF(id>0,nil,NULL))")) {
+                var invalid = request("v");
+                invalid.setCalculatedFields(List.of(new CalculatedFieldDef("nil", "NULL"),
+                        new CalculatedFieldDef("v", expr)));
+                var error = assertThrows(RuntimeException.class, () -> run(invalid, 0, 10, l1, !l1));
+                assertTrue(error.getMessage().contains(expr.startsWith("MAX")
+                        ? "UNTYPED_NULL_AGGREGATE" : "UNTYPED_NULL_EXPRESSION"), error::getMessage);
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void nullAggregateUsesTypedInputAcrossCacheHits(boolean l1) {
         for (int round = 0; round < 2; round++) {
             var r = request("COUNT(NULL) AS numberOfValues", "AVG(NULL) AS meanValue");

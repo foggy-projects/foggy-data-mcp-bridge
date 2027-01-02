@@ -1,7 +1,10 @@
 package com.foggyframework.dataset.model.engine.expression.sql;
 
+import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.fsscript.exp.AbstractExp;
+import com.foggyframework.fsscript.exp.NullExp;
+import com.foggyframework.fsscript.parser.spi.Exp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
 
 /**
@@ -23,6 +26,12 @@ public class SqlLiteralExp extends AbstractExp<String> {
 
     public String getLiteral() {
         return value;
+    }
+
+    // FSScript evaluates NullExp to Java null. SQL needs an operand with provenance.
+    static SqlFragment operand(Exp expression, ExpEvaluator evaluator) {
+        return SqlExpressionAnalysis.unwrap(expression) instanceof NullExp
+                ? SqlFragment.ofLiteral("NULL") : (SqlFragment) expression.evalResult(evaluator);
     }
 
     @Override

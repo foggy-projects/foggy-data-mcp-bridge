@@ -14,7 +14,8 @@ public final class ExpressionBindingException extends IllegalArgumentException {
     QueryCalculationException at(String name, String path) {
         String suggestion = switch (code) {
             case "CALCULATE_RATIO_REQUIRES_NULLIF" -> "Use NULLIF(denominator, 0).";
-            case "UNTYPED_NULL_AGGREGATE" -> "Use a typed expression such as NULLIF(field, field).";
+            case "UNTYPED_NULL_AGGREGATE", "UNTYPED_NULL_EXPRESSION" ->
+                    "Use a typed expression such as NULLIF(field, field).";
             default -> "Aggregate row values only once at this stage.";
         };
         var error = new QueryCalculationException(code, name, path + ".expression",

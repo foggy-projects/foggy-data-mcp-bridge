@@ -3,7 +3,10 @@ package com.foggyframework.dataset.model.engine.expression;
 import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
+import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Setter;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,6 +38,9 @@ public class SqlFragment {
     private List<DbQueryColumn> scalarInputs = List.of();
     private String sourcePath;
     private boolean constant;
+    /** A bare NULL or its direct aliases. UNKNOWN alone does not prove a null value. */
+    @Setter(AccessLevel.NONE)
+    private boolean untypedNull;
     private CalculateExpressionAnalyzer.Value calculateValue = CalculateExpressionAnalyzer.Value.NONE;
 
     /** Includes a named CALCULATE expanded into a scalar at the same query level. */
@@ -45,6 +51,7 @@ public class SqlFragment {
     public void setSql(String sql) {
         this.sql = sql;
         this.directColumn = null;
+        this.untypedNull = false;
     }
 
 
@@ -93,11 +100,7 @@ public class SqlFragment {
      * 创建字面量片段（数字、字符串等）
      */
     public static SqlFragment ofLiteral(String literal) {
-        SqlFragment f = new SqlFragment();
-        f.sql = literal;
-        f.totalExpression = TotalExpressionNode.raw(literal);
-        f.inferredType = inferLiteralType(literal);
-        return f;
+        return ofLiteral(literal, inferLiteralType(literal));
     }
 
     /**
@@ -108,6 +111,7 @@ public class SqlFragment {
         f.sql = literal;
         f.totalExpression = TotalExpressionNode.raw(literal);
         f.inferredType = type;
+        f.untypedNull = type == DbColumnType.UNKNOWN && "NULL".equalsIgnoreCase(literal);
         return f;
     }
 
@@ -125,6 +129,9 @@ public class SqlFragment {
         f.directColumn = column;
         // 从列继承类型
         f.inferredType = inferColumnType(column);
+        if (column instanceof CalculatedDbColumn calculated && calculated.getSqlFragment() != null) {
+            f.untypedNull = calculated.getSqlFragment().isUntypedNull();
+        }
         return f;
     }
 
@@ -140,6 +147,17 @@ public class SqlFragment {
     }
 
     public static SqlFragment binary(SqlFragment left, String operator, SqlFragment right, FDialect dialect) {
+        if (left.isUntypedNull() || right.isUntypedNull()) {
+            if (isComparisonOperator(operator)) {
+                throw new ExpressionBindingException("UNTYPED_NULL_EXPRESSION",
+                        "Use IS_NULL or IS_NOT_NULL instead of comparing a value with NULL.");
+            }
+            SqlFragment other = left.isUntypedNull() ? right : left;
+            if (!isArithmeticOperator(operator) || !numeric(other.inferredType)) {
+                throw new ExpressionBindingException("UNTYPED_NULL_EXPRESSION",
+                        "Binary " + operator + " with NULL requires a numeric operation and operand.");
+            }
+        }
         SqlFragment f = new SqlFragment();
         f.sql = TotalExpressionNode.renderBinarySql(dialect, left.sql, operator, right.sql);
         f.totalExpression = TotalExpressionNode.binary(
@@ -162,6 +180,10 @@ public class SqlFragment {
      * @param operand  操作数
      */
     public static SqlFragment unary(String operator, SqlFragment operand) {
+        if (operand.isUntypedNull()) {
+            throw new ExpressionBindingException("UNTYPED_NULL_EXPRESSION",
+                    "Unary " + operator + " requires a typed operand.");
+        }
         SqlFragment f = new SqlFragment();
         f.sql = "(" + operator + " " + operand.sql + ")";
         f.totalExpression = TotalExpressionNode.unary(operator, operand.totalExpression);
@@ -503,10 +525,6 @@ public class SqlFragment {
         }
 
         return DbColumnType.UNKNOWN;
-    }
-
-    private boolean isUntypedNull() {
-        return inferredType == DbColumnType.UNKNOWN && "NULL".equalsIgnoreCase(sql);
     }
 
     /** Skip bare NULLs, but never guess the type of a nonliteral unknown branch. */

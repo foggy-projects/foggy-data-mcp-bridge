@@ -4,6 +4,7 @@ import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.engine.expression.sql.SqlColumnRefExp;
 import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
+import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -25,6 +26,26 @@ class SqlExpressionAnalysisTest {
         assertEquals("SUM", analysis.singleAggregateType());
         assertFalse(SqlExpressionAnalysis.isRootAggregate(CalculatedFieldService.compileExpression("SUM(x) / x")));
         assertNull(analyze("SUM(x) + MAX(y)").singleAggregateType());
+    }
+
+    @Test void typedNullAggregateKeepsAliasDependenciesAndDoesNotRetypeTheProducer() {
+        var context = new SqlExpContext(null, null, null);
+        var nil = new CalculatedDbColumn("nil", "nil", SqlFragment.ofLiteral("NULL"));
+        context.getCalculatedColumns().put("nil", nil);
+        var alias = new CalculatedDbColumn("again", "again", SqlFragment.ofColumn(nil, "NULL"));
+        context.getCalculatedColumns().put("again", alias);
+        assertTrue(SqlFragment.ofColumn(alias, "projected_alias").isUntypedNull());
+        assertFalse(SqlFragment.ofColumn(mock(CalculatedDbColumn.class), "NULL").isUntypedNull());
+        for (String fn : List.of("SUM", "AVG", "COUNT", "COUNTD", "STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP")) {
+            var expression = CalculatedFieldService.compileExpression(fn + "(again)");
+            var output = CalculatedFieldService.evaluateExpression(expression, context, null);
+            assertEquals(Set.of(alias, nil), output.getReferencedColumns(), fn);
+            assertTrue(output.getSql().contains("CAST(NULL AS DECIMAL(38,12))"), output::getSql);
+            assertFalse(output.isUntypedNull());
+            assertFalse(context.isInsideAggregateFunctionArgument());
+        }
+        assertTrue(alias.getSqlFragment().isUntypedNull());
+        assertEquals("NULL", nil.getSqlFragment().getSql());
     }
 
     @Test void legacyProcessorRejectsLiteralOrInferredAggregationAsCollisionExemptions() {

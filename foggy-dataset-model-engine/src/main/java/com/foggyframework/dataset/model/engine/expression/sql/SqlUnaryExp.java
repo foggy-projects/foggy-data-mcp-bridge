@@ -30,7 +30,7 @@ public class SqlUnaryExp extends AbstractExp<String> {
 
     @Override
     public Object evalValue(ExpEvaluator evaluator) {
-        SqlFragment operandFrag = (SqlFragment) operand.evalResult(evaluator);
+        SqlFragment operandFrag = SqlLiteralExp.operand(operand, evaluator);
 
         // 转换运算符
         String sqlOperator = AllowedFunctions.toSqlOperator(operator);

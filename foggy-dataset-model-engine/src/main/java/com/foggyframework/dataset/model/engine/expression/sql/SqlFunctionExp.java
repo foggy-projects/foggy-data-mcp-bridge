@@ -3,7 +3,6 @@ package com.foggyframework.dataset.model.engine.expression.sql;
 import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
 import com.foggyframework.dataset.model.engine.expression.ExpressionBindingException;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
-import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
@@ -12,7 +11,6 @@ import com.foggyframework.dataset.model.spi.DbColumnType;
 import com.foggyframework.fsscript.exp.AbstractExp;
 import com.foggyframework.fsscript.exp.DefaultArgExp;
 import com.foggyframework.fsscript.exp.EmptyExp;
-import com.foggyframework.fsscript.exp.NullExp;
 import com.foggyframework.fsscript.parser.spi.Exp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
 
@@ -48,16 +46,33 @@ public class SqlFunctionExp extends AbstractExp<String> {
         }
     }
 
-    // Bind only a literal argument. A typed expression that happens to return NULL
-    // must keep its own type, including in conditional aggregates and total plans.
-    private static SqlFragment aggregateNull(String function) {
+    private static SqlFragment aggregateNull(String function, SqlFragment input) {
         return switch (function) {
             case "COUNT", "COUNTD", "COUNT_DISTINCT", "SUM", "AVG",
-                    "STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP" ->
-                    SqlFragment.ofLiteral("CAST(NULL AS DECIMAL(38,12))", DbColumnType.NUMBER);
+                    "STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP" -> {
+                var typed = SqlFragment.template("CAST({0} AS DECIMAL(38,12))", List.of(input));
+                typed.setInferredType(DbColumnType.NUMBER);
+                yield typed;
+            }
             default -> throw new ExpressionBindingException("UNTYPED_NULL_AGGREGATE",
                     function + "(NULL) requires an input with a known type.");
         };
+    }
+
+    // Validate the inner call after resolving every argument, including the IF
+    // condition. An outer cast cannot give an invalid CASE or NULLIF a type.
+    private static void validateNullArguments(String function, List<SqlFragment> args) {
+        boolean invalid = switch (function) {
+            case "IF", "IIF" -> args.size() == 3 && args.get(1).isUntypedNull() && args.get(2).isUntypedNull();
+            case "COALESCE", "NVL", "IFNULL", "ISNULL" ->
+                    args.size() >= 2 && args.stream().allMatch(SqlFragment::isUntypedNull);
+            case "NULLIF" -> args.size() == 2 && args.get(0).isUntypedNull();
+            default -> false;
+        };
+        if (invalid) {
+            throw new ExpressionBindingException("UNTYPED_NULL_EXPRESSION",
+                    function + " requires a typed " + ("NULLIF".equals(function) ? "first argument." : "result argument."));
+        }
     }
 
     @Override
@@ -71,7 +86,7 @@ public class SqlFunctionExp extends AbstractExp<String> {
         }
 
         // 执行所有参数（过滤掉 EmptyExp，它代表零参数函数调用如 ROW_NUMBER()）
-        // NullExp 需要显式保留为 SQL NULL，不能在这里被丢弃，否则 IF(cond, x, null) 会只剩两个参数。
+        // Resolve aliases before deciding whether an aggregate input needs an explicit type.
         List<SqlFragment> argFragments = new ArrayList<>(args.size());
         boolean aggregateFunction = AllowedFunctions.isAggregateFunction(upper);
         if (aggregateFunction && ctx != null) {
@@ -85,13 +100,10 @@ public class SqlFunctionExp extends AbstractExp<String> {
                 if (arg instanceof EmptyExp) {
                     continue;
                 }
-                if (SqlExpressionAnalysis.unwrap(arg) instanceof NullExp) {
-                    argFragments.add(aggregateFunction ? aggregateNull(upper) : SqlFragment.ofLiteral("NULL"));
-                    continue;
-                }
-                SqlFragment fragment = (SqlFragment) arg.evalResult(evaluator);
+                SqlFragment fragment = SqlLiteralExp.operand(arg, evaluator);
                 if (fragment != null) {
-                    argFragments.add(fragment);
+                    argFragments.add(aggregateFunction && fragment.isUntypedNull()
+                            ? aggregateNull(upper, fragment) : fragment);
                 }
             }
         } finally {
@@ -100,6 +112,7 @@ public class SqlFunctionExp extends AbstractExp<String> {
             }
         }
 
+        validateNullArguments(upper, argFragments);
         if (com.foggyframework.dataset.db.dialect.DateDifferenceSql.supports(upper)) {
             String sql = com.foggyframework.dataset.db.dialect.DateDifferenceSql.render(
                     ctx == null ? null : ctx.getDialect(), upper,

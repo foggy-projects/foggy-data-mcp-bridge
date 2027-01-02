@@ -23,6 +23,11 @@ class NullAggregateConsistencyTest extends EcommerceTestSupport {
     @Resource private SemanticQueryServiceV3 service;
 
     private SemanticQueryResponse query(String expression, boolean grouped, boolean empty, boolean total) {
+        return query(expression, grouped, empty, total, List.of());
+    }
+
+    private SemanticQueryResponse query(String expression, boolean grouped, boolean empty, boolean total,
+                                        List<CalculatedFieldDef> inputs) {
         var request = new SemanticQueryRequest();
         var columns = new ArrayList<String>();
         if (grouped) {
@@ -35,7 +40,9 @@ class NullAggregateConsistencyTest extends EcommerceTestSupport {
         }
         columns.add("v");
         request.setColumns(columns);
-        request.setCalculatedFields(List.of(new CalculatedFieldDef("v", expression)));
+        var fields = new ArrayList<>(inputs);
+        fields.add(new CalculatedFieldDef("v", expression));
+        request.setCalculatedFields(fields);
         if (empty) {
             var filter = new SliceItem();
             filter.setField("id");
@@ -102,5 +109,78 @@ class NullAggregateConsistencyTest extends EcommerceTestSupport {
     @Test void quotedNullIsStillAValue() {
         var result = query("COUNT('NULL')", false, false, false);
         assertEquals(4, ((Number) result.getItems().get(0).get("v")).intValue());
+    }
+
+    private static List<CalculatedFieldDef> nullAliases() {
+        return List.of(new CalculatedFieldDef("nil", "NULL"), new CalculatedFieldDef("again", "(nil)"));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"SUM", "AVG", "COUNT"})
+    void aliasChainAndLiteralAgreeForGroupedAndEmptyInputs(String fn) {
+        for (boolean grouped : List.of(false, true)) {
+            for (boolean empty : List.of(false, true)) {
+                var expected = query(fn + "(NULL)", grouped, empty, true);
+                var actual = query(fn + "(again)", grouped, empty, true, nullAliases());
+                assertEquals(expected.getItems(), actual.getItems());
+                assertEquals(expected.getTotal(), actual.getTotal());
+                assertEquals(expected.getTotalData(), actual.getTotalData());
+                actual.getItems().forEach(row -> check(row, fn.equals("COUNT")));
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"COUNTD", "COUNT_DISTINCT"})
+    void distinctCountIgnoresNullAliases(String fn) {
+        var result = query(fn + "(nil)", false, false, false, nullAliases());
+        check(result.getItems().get(0), true);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"MIN", "MAX"})
+    void aliasExtremaRequireTypeAndPreserveTypedNulls(String fn) {
+        for (String ref : List.of("nil", "again")) {
+            var error = assertThrows(RuntimeException.class,
+                    () -> query(fn + "(" + ref + ")", true, false, false, nullAliases()));
+            assertTrue(error.getMessage().contains("UNTYPED_NULL_AGGREGATE"), error::getMessage);
+        }
+        var result = query(fn + "(blank)", true, false, true,
+                List.of(new CalculatedFieldDef("blank", "NULLIF(warehouse,warehouse)")));
+        assertEquals(2, result.getItems().size());
+        result.getItems().forEach(row -> check(row, false));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"IF(id>1,NULL,NULL)", "COALESCE(NULL,NULL)", "NULLIF(NULL,NULL)",
+            "IF(id>1,nil,again)", "COALESCE(nil,NULL,again)", "NULLIF(again,id)", "COALESCE(IF(id>1,nil,NULL),id)"})
+    void invalidInnerNullsAreRejectedBeforeSqlEvenBehindAnAlias(String input) {
+        for (String fn : List.of("SUM", "AVG", "MIN", "MAX", "COUNT")) {
+            var error = assertThrows(RuntimeException.class,
+                    () -> query(fn + "(" + input + ")", true, false, true, nullAliases()));
+            assertTrue(error.getMessage().contains("UNTYPED_NULL_EXPRESSION"), error::getMessage);
+        }
+        var fields = new ArrayList<>(nullAliases());
+        fields.add(new CalculatedFieldDef("blank", input));
+        var error = assertThrows(RuntimeException.class, () -> query("COUNT(blank)", false, false, false, fields));
+        assertTrue(error.getMessage().contains("UNTYPED_NULL_EXPRESSION"), error::getMessage);
+    }
+
+    @Test void nullAliasesDoNotEraseConditionsOrTypedBranches() {
+        var result = query("SUM(IF(id>2,id,again))", false, false, true, nullAliases());
+        assertEquals(7, ((Number) result.getItems().get(0).get("v")).intValue());
+        var avg = query("AVG(COALESCE(again,id))", false, false, true, nullAliases());
+        assertEquals(2.5, ((Number) avg.getItems().get(0).get("v")).doubleValue());
+        var error = assertThrows(RuntimeException.class,
+                () -> query("SUM(IF(missingField>0,NULL,nil))", false, false, false, nullAliases()));
+        assertTrue(error.getMessage().contains("missingField"), error::getMessage);
+    }
+
+    @Test void arithmeticNullRequiresATypeAndKeepsTheOtherOperand() {
+        for (String expression : List.of("NULL+0", "0+again", "nil+id")) {
+            var actual = query("COUNT(" + expression + ")", false, false, true, nullAliases());
+            check(actual.getItems().get(0), true);
+        }
+        for (String expression : List.of("-NULL", "-nil", "NULL+again", "IF(id==nil,1,0)")) {
+            var error = assertThrows(RuntimeException.class,
+                    () -> query("SUM(" + expression + ")", false, false, false, nullAliases()));
+            assertTrue(error.getMessage().contains("UNTYPED_NULL_EXPRESSION"), error::getMessage);
+        }
     }
 }
