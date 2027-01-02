@@ -285,6 +285,7 @@ def main():
     required.append("PostAggregateMeasureConsistencyTest")
     required.append("ComputedKeyHavingConsistencyTest")
     required.append("NullAggregateConsistencyTest")
+    required.append("ResultFilterTypeConsistencyTest")
     required.append("WindowInputConsistencyTest")
     if args.database == "sqlite":
         required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest", "CteProjectionNamesTest",

@@ -32,6 +32,13 @@ public final class ProjectionFilterValues {
     }
 
     public static Object bind(FDialect dialect, DbColumnType type, String field, String op, Object value) {
+        // Text comparisons must not depend on a driver's implicit numeric conversion.
+        // The result stage calls this for each scalar, IN member and range endpoint.
+        if ((type == DbColumnType.TEXT || type == DbColumnType.STRING)
+                && value != null && !(value instanceof String)) {
+            throw RX.throwAUserTip("POST_AGGREGATE_SLICE_TYPE_MISMATCH: field '" + field
+                    + "' requires a string for " + op + ", got " + value.getClass().getSimpleName() + ".");
+        }
         if (!isNumeric(type)) return value;
         if (!(value instanceof String) && !(value instanceof BigDecimal)) return value;
         if ("like".equalsIgnoreCase(op) || "not like".equalsIgnoreCase(op)) return value;

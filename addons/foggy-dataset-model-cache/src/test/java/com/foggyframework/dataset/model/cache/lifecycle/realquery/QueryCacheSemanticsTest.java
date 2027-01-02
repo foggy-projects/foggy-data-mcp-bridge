@@ -646,6 +646,27 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void textFilterParametersCannotBypassValidationOnCacheHits(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            var result = run(previousWarehouseAbove("1"), 0, 10, l1, !l1);
+            assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+            assertEquals(3L, result.getPagingResult().getTotal());
+            var invalid = assertThrows(RuntimeException.class,
+                    () -> run(previousWarehouseAbove(1), 0, 10, l1, !l1));
+            assertTrue(invalid.getMessage().contains("POST_AGGREGATE_SLICE_TYPE_MISMATCH"), invalid::getMessage);
+        }
+    }
+
+    private DbQueryRequestDef previousWarehouseAbove(Object value) {
+        var r = request("id", "warehouse", "w");
+        var w = new CalculatedFieldDef("w", "LAG(warehouse)");
+        w.setWindowOrderBy(List.of(new WindowOrderDef("id", "asc")));
+        r.setCalculatedFields(List.of(w));
+        r.setPostSlice(List.of(new SliceRequestDef("w", ">", value)));
+        return r;
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void nullAggregateUsesTypedInputAcrossCacheHits(boolean l1) {
         for (int round = 0; round < 2; round++) {
             var r = request("COUNT(NULL) AS numberOfValues", "AVG(NULL) AS meanValue");
