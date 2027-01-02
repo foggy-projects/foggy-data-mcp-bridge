@@ -152,7 +152,7 @@ public class QueryFingerprintBuilder {
 
     private String postAggregateSignature(PostAggregateCalculationDef post, ConditionExtractResult result) {
         var definition = Arrays.asList(post.getName(), post.getKind(), post.getMeasure(),
-                post.getScope(), post.getFormat());
+                post.getScope(), post.getFormat(), post.getRemovedGroupKeys());
         return nodeSignature("post-aggregate", encodeCanonical(definition, result));
     }
 

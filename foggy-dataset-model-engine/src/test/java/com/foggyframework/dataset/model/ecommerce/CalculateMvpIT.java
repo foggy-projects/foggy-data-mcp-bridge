@@ -330,6 +330,19 @@ class CalculateMvpIT extends EcommerceTestSupport {
     }
 
     @Test
+    void postAggregateAliasCannotRemoveASystemGroupKey() {
+        assumeGroupedAggregateWindowSupported();
+        var request = baseRequest(List.of("customer$customerType", "n", "share"),
+                List.of("customer$customerType"), List.of(new CalculatedFieldDef("n", "SUM(salesAmount)"),
+                        new CalculatedFieldDef("share", "n/NULLIF(CALCULATE(SUM(n),REMOVE(customer$customerType)),0)")));
+        ModelResultContext context = new ModelResultContext();
+        context.setRequest(PagingRequest.buildPagingRequest(request, 100));
+        context.setSystemSlice(List.of(new SliceRequestDef("customer$customerType", "=", "会员")));
+        assertExceptionContains(assertThrows(RuntimeException.class, () -> analyze(context)),
+                "CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED");
+    }
+
+    @Test
     void excludedColumnCannotBeRemovedAsAnActualGroupKey() {
         assumeGroupedAggregateWindowSupported();
         var request = baseRequest(List.of("customer$customerType", "product$categoryName", "badTotal"),

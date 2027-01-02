@@ -71,6 +71,15 @@ public final class ResultStagePreparationFactory {
             IdentityHashMap<DbColumn, DbColumn> aggregateSourceColumns, FDialect dialect,
             WindowDependencyResolver windowDependencyResolver, List<CalculatedDbColumn> calculatedColumns,
             SubtotalAverages subtotalAverages) {
+        return build(queryRequest, jdbcQuery, stagePlan, totalPlan, postAggregateSlice, aggregateSourceColumns,
+                dialect, windowDependencyResolver, calculatedColumns, subtotalAverages, Map.of());
+    }
+
+    public ResultStagePreparation build(DbQueryRequestDef queryRequest, JdbcQuery jdbcQuery, QueryStagePlan stagePlan,
+            TotalDataAggregatePlan totalPlan, List<SliceRequestDef> postAggregateSlice,
+            IdentityHashMap<DbColumn, DbColumn> aggregateSourceColumns, FDialect dialect,
+            WindowDependencyResolver windowDependencyResolver, List<CalculatedDbColumn> calculatedColumns,
+            SubtotalAverages subtotalAverages, Map<String, List<String>> postAggregatePartitions) {
         if (!stagePlan.requiresPostAggregateRenderer()
                 && !stagePlan.requiresWindowResultRenderer()) {
             return null;
@@ -85,7 +94,7 @@ public final class ResultStagePreparationFactory {
             mainBaseColumns = new ArrayList<>(originalColumns);
             graph = preparePostAggregateResultStageGraph(
                     stagePlan, queryRequest, originalColumns,
-                    postAggregateSlice, jdbcQuery.getOrder(), dialect);
+                    postAggregateSlice, jdbcQuery.getOrder(), dialect, postAggregatePartitions);
         } else {
             List<WindowColumnInfo> windowColumns = identifyWindowColumns(originalColumns, aggregateSourceColumns);
             for (CalculatedDbColumn calculated : com.foggyframework.dataset.model.engine.stage.QueryStagePlanner
@@ -288,7 +297,7 @@ public final class ResultStagePreparationFactory {
             List<DbColumn> originalSelectCols,
             List<SliceRequestDef> postAggregateSlice,
             JdbcQuery.JdbcOrder boundOrder,
-            FDialect dialect) {
+            FDialect dialect, Map<String, List<String>> partitions) {
         String postAggregateStageId = stageId(
                 stagePlan, QueryStageType.POST_AGGREGATE_STAGE);
         String finalStageId = stageId(stagePlan, QueryStageType.FINAL_STAGE);
@@ -300,6 +309,13 @@ public final class ResultStagePreparationFactory {
         List<ResultStagePlan.Column> postAggregateColumns = new ArrayList<>();
         for (PostAggregateCalculationDef calc : queryRequest.getPostAggregateCalculations()) {
             String measureRef = "stage1." + dialect.quoteIdentifier(calc.getMeasure());
+            String partition = "";
+            if (!calc.getRemovedGroupKeys().isEmpty()) {
+                var keys = partitions.get(calc.getName());
+                if (keys == null) throw new IllegalStateException("Unbound CALCULATE partition for " + calc.getName());
+                if (!keys.isEmpty()) partition = "PARTITION BY " + keys.stream()
+                        .map(key -> "stage1." + dialect.quoteIdentifier(key)).collect(Collectors.joining(", "));
+            }
             postAggregateColumns.add(new ResultStagePlan.Column(
                     calc.getName(),
                     ResultStagePlan.ColumnRole.RESULT_STAGE_ONLY,
@@ -307,7 +323,7 @@ public final class ResultStagePreparationFactory {
                     finalStageId,
                     DbColumnType.NUMBER,
                     calc.getMeasure(),
-                    BoundSqlExpression.of(buildPostAggregateCalculationSql(calc, measureRef))));
+                    BoundSqlExpression.of(buildPostAggregateCalculationSql(calc, measureRef, partition))));
             finalAliases.put(calc.getName(), DbColumnType.NUMBER);
         }
 
@@ -413,11 +429,11 @@ public final class ResultStagePreparationFactory {
 
     private String buildPostAggregateCalculationSql(
             PostAggregateCalculationDef calc,
-            String measureRef) {
+            String measureRef, String partition) {
         String kind = StringUtils.isEmpty(calc.getKind()) ? "" : calc.getKind();
         return switch (kind) {
             case "ratioToTotal" -> formatRatioPostAggregate(
-                    calc, measureRef + " / NULLIF(SUM(" + measureRef + ") OVER (), 0)");
+                    calc, measureRef + " / NULLIF(SUM(" + measureRef + ") OVER (" + partition + "), 0)");
             case "cumulativeSum" -> "SUM(" + measureRef + ") OVER (ORDER BY " + measureRef
                     + " DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
             case "cumulativeRatioToTotal" -> formatRatioPostAggregate(

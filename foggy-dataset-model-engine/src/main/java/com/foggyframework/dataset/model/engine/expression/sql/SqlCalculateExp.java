@@ -4,20 +4,15 @@ import com.foggyframework.dataset.model.engine.expression.CalculateQueryContext;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlExpHolder;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
-import com.foggyframework.dataset.model.spi.DbColumn;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
-import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.exp.AbstractExp;
 import com.foggyframework.fsscript.parser.spi.Exp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -74,32 +69,8 @@ public class SqlCalculateExp extends AbstractExp<String> {
         for (String field : calculateCtx.getGroupByFields()) {
             groupKeys.computeIfAbsent(field, ctx::resolveColumn);
         }
-        // Eligibility is name-based. Only after validation can direct renames of the
-        // same bound key (including its join path) share a partition identity.
-        Set<DbColumn> removed = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (String removeField : removeFields) {
-            DbQueryColumn column = groupKeys.get(removeField);
-            if (column == null) {
-                throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED: " + removeField);
-            }
-            removed.add(ctx.getGroupAggregations().projection(column).source());
-        }
-
-        List<DbQueryColumn> remaining = new ArrayList<>();
-        Set<DbColumn> retained = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (var entry : groupKeys.entrySet()) {
-            String field = entry.getKey();
-            DbQueryColumn column = entry.getValue();
-            DbColumn source = ctx.getGroupAggregations().projection(column).source();
-            if (removed.contains(source)) {
-                if (containsField(calculateCtx.getSystemSliceFields(), field)
-                        || isConstrained(column, calculateCtx.getSystemSliceFields())) {
-                    throw new IllegalArgumentException("CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED: " + field);
-                }
-            } else if (retained.add(source)) {
-                remaining.add(column);
-            }
-        }
+        List<DbQueryColumn> remaining = calculateCtx.remainingKeys(
+                groupKeys, removeFields, ctx.getGroupAggregations());
 
         SqlFragment aggregateFragment = (SqlFragment) aggregateExp.evalResult(evaluator);
         if (!aggregateFragment.isHasAggregate()
@@ -152,33 +123,5 @@ public class SqlCalculateExp extends AbstractExp<String> {
 
     private static List<String> dedupe(List<String> fields) {
         return new ArrayList<>(new LinkedHashSet<>(fields));
-    }
-
-    private static boolean containsField(Set<String> fields, String candidate) {
-        if (fields == null || fields.isEmpty()) {
-            return false;
-        }
-        String base = baseField(candidate);
-        for (String field : fields) {
-            if (field.equals(candidate) || baseField(field).equals(base)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isConstrained(DbQueryColumn column, Set<String> systemFields) {
-        if (systemFields.isEmpty()) return false;
-        if (containsField(systemFields, column.getName())) return true;
-        return column instanceof CalculatedDbColumn calculated && calculated.getReferencedColumns().stream()
-                .anyMatch(ref -> containsField(systemFields, ref.getName()));
-    }
-
-    private static String baseField(String field) {
-        if (field == null) {
-            return "";
-        }
-        int idx = field.indexOf('$');
-        return (idx >= 0 ? field.substring(0, idx) : field).toLowerCase(Locale.ROOT);
     }
 }

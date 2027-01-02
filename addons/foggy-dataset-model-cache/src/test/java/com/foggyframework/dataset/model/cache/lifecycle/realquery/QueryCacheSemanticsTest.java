@@ -521,4 +521,38 @@ class QueryCacheSemanticsTest {
             }
         }
     }
+
+    private DbQueryRequestDef partitionedRatio(String expression) {
+        var query = request("warehouse", "id", "n", "v");
+        var warehouse = new GroupRequestDef();
+        warehouse.setField("warehouse");
+        var id = new GroupRequestDef();
+        id.setField("id");
+        query.setGroupBy(List.of(warehouse, id));
+        query.setCalculatedFields(List.of(new CalculatedFieldDef("n", "SUM(id)"),
+                new CalculatedFieldDef("v", expression)));
+        var order = new OrderRequestDef();
+        order.setField("id");
+        order.setDir("asc");
+        query.setOrderBy(List.of(order));
+        return query;
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void partitionedRatiosKeepIndependentEntries(boolean l1) {
+        var expressions = List.of("n/NULLIF(CALCULATE(SUM(n),REMOVE(id)),0)",
+                "n/NULLIF(CALCULATE(SUM(n),REMOVE(warehouse)),0)", "ratio_to_total(n)");
+        var expected = List.of(1d / 7, 1d, .1d);
+        for (int round = 0; round < 2; round++) {
+            for (int i = 0; i < expressions.size(); i++) {
+                var control = run(partitionedRatio(expressions.get(i)), 0, 10, false, false);
+                var result = run(partitionedRatio(expressions.get(i)), 0, 10, l1, !l1);
+                assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                var row = (Map<?, ?>) result.getPagingResult().getItems().get(0);
+                assertEquals(expected.get(i), ((Number) row.get("v")).doubleValue(), .0001);
+                assertEquals(control.getPagingResult().getItems(), result.getPagingResult().getItems());
+                assertEquals(control.getPagingResult().getTotalData(), result.getPagingResult().getTotalData());
+            }
+        }
+    }
 }

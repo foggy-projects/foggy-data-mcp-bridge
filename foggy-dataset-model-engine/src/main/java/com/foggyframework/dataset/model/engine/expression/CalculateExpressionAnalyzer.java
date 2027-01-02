@@ -6,6 +6,7 @@ import com.foggyframework.fsscript.parser.spi.Exp;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Structural validation of CALCULATE, including already bound aliases at the same stage. */
 public final class CalculateExpressionAnalyzer {
@@ -15,6 +16,56 @@ public final class CalculateExpressionAnalyzer {
 
     private CalculateExpressionAnalyzer(Map<String, CalculatedDbColumn> columns) {
         this.columns = columns;
+    }
+
+    public record AliasRatio(String measure, String format, List<String> removed) {}
+
+    /** Only the selected alias divided by a CALCULATE of that same alias is post-aggregate sugar. */
+    public static AliasRatio aliasRatio(Exp expression, Set<String> aliases, String name) {
+        Exp root = SqlExpressionAnalysis.unwrap(expression);
+        Exp scaledRatio = percentOperand(root);
+        if (scaledRatio != null) root = scaledRatio;
+        if (!(root instanceof SqlBinaryExp division) || !"/".equals(division.getOperator())) return null;
+        // 100 * n / denominator binds the multiplication to the numerator.
+        Exp numerator = SqlExpressionAnalysis.unwrap(division.getLeft());
+        Exp scaledNumerator = scaledRatio == null ? percentOperand(numerator) : null;
+        if (scaledNumerator != null) numerator = scaledNumerator;
+        String format = scaledRatio != null || scaledNumerator != null ? "percent" : "ratio";
+        if (!(numerator instanceof SqlColumnRefExp field)
+                || !aliases.contains(field.getColumnName())) return null;
+
+        Exp denominator = SqlExpressionAnalysis.unwrap(division.getRight());
+        if (denominator instanceof SqlFunctionExp guard && "NULLIF".equalsIgnoreCase(guard.getFunctionName())
+                && guard.getArgs().size() == 2) {
+            denominator = SqlExpressionAnalysis.unwrap(guard.getArgs().get(0));
+        }
+        if (!(denominator instanceof SqlCalculateExp calculate) || calculate.getArgs().size() != 2
+                || !(SqlExpressionAnalysis.unwrap(calculate.getArgs().get(0)) instanceof SqlFunctionExp sum)
+                || !"SUM".equalsIgnoreCase(sum.getFunctionName()) || sum.getArgs().size() != 1
+                || !(SqlExpressionAnalysis.unwrap(sum.getArgs().get(0)) instanceof SqlColumnRefExp measure)
+                || !field.getColumnName().equals(measure.getColumnName())
+                || !(SqlExpressionAnalysis.unwrap(calculate.getArgs().get(1)) instanceof SqlRemoveExp remove)) {
+            return null;
+        }
+        try {
+            validate(root);
+        } catch (ExpressionBindingException failure) {
+            throw failure.at(name, "calculatedFields[" + name + "]");
+        }
+        List<String> keys = remove.getFieldNames();
+        if (keys.isEmpty()) throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED");
+        return new AliasRatio(field.getColumnName(), format, List.copyOf(keys));
+    }
+
+    private static Exp percentOperand(Exp exp) {
+        if (!(exp instanceof SqlBinaryExp product) || !"*".equals(product.getOperator())) return null;
+        if (isHundred(product.getLeft())) return SqlExpressionAnalysis.unwrap(product.getRight());
+        if (isHundred(product.getRight())) return SqlExpressionAnalysis.unwrap(product.getLeft());
+        return null;
+    }
+
+    private static boolean isHundred(Exp exp) {
+        return SqlExpressionAnalysis.unwrap(exp) instanceof SqlLiteralExp literal && "100".equals(literal.getLiteral());
     }
 
     public static void validate(Exp exp) {

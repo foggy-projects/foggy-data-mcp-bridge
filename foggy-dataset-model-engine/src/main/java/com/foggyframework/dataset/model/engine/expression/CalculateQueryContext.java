@@ -1,11 +1,18 @@
 package com.foggyframework.dataset.model.engine.expression;
 
+import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.engine.query.ProjectionBinding;
+import com.foggyframework.dataset.model.spi.DbColumn;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
+import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 
@@ -76,14 +83,91 @@ public final class CalculateQueryContext {
             if (column == null || excluded.contains(column)) continue;
             ProjectionBinding binding = context.getGroupAggregations().projection(column);
             if (binding.stage() != ProjectionBinding.Stage.GROUP_KEY) continue;
-            // A projected rename may inherit the explicit group key from its source.
-            String source = binding.source().getName();
-            boolean inherited = !name.equals(source) && groupByFields.contains(source)
-                    && !context.getGroupAggregations().declaresGroupKey(name);
-            keys.add(inherited ? source : name);
+            keys.add(keyName(name, binding, context.getGroupAggregations()));
         }
         return new CalculateQueryContext(List.copyOf(keys), selectedFields, systemSliceFields,
                 supportsGroupedAggregateWindow, timeWindowPostCalculatedFields);
+    }
+
+    private String keyName(String name, ProjectionBinding binding, GroupAggregations groups) {
+        // A projected rename can inherit the explicit group key from its source.
+        String source = binding.source().getName();
+        return !name.equals(source) && groupByFields.contains(source) && !groups.declaresGroupKey(name)
+                ? source : name;
+    }
+
+    /** An outer window reads the grouped projection aliases, never their underlying table SQL. */
+    public List<String> partitionAliases(List<ProjectionBinding> projections, List<String> removed,
+                                         GroupAggregations groups) {
+        if (timeWindowPostCalculatedFields) throw new IllegalArgumentException("CALCULATE_TIMEWINDOW_POST_CALC_UNSUPPORTED");
+        Map<String, DbColumn> keys = new LinkedHashMap<>();
+        for (var binding : projections) {
+            if (binding.stage() != ProjectionBinding.Stage.GROUP_KEY) continue;
+            DbColumn column = binding.column();
+            keys.putIfAbsent(keyName(column.getName(), binding, groups), column);
+        }
+        return remainingKeys(keys, removed, groups).stream().map(DbColumn::getAlias).toList();
+    }
+
+    /** Shared REMOVE eligibility, source identity and system constraints for both SQL stages. */
+    public <T extends DbColumn> List<T> remainingKeys(Map<String, T> groupKeys, List<String> removeFields,
+                                                      GroupAggregations groups) {
+        // Eligibility is name-based. Only after validation can direct renames of the
+        // same bound key (including its join path) share a partition identity.
+        Set<DbColumn> removed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (String removeField : removeFields) {
+            T column = groupKeys.get(removeField);
+            if (column == null) {
+                throw new IllegalArgumentException("CALCULATE_REMOVE_FIELD_NOT_GROUPED: " + removeField);
+            }
+            removed.add(groups.projection(column).source());
+        }
+
+        List<T> remaining = new ArrayList<>();
+        Set<DbColumn> retained = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var entry : groupKeys.entrySet()) {
+            String field = entry.getKey();
+            T column = entry.getValue();
+            DbColumn source = groups.projection(column).source();
+            if (removed.contains(source)) {
+                if (containsField(systemSliceFields, field)
+                        || isConstrained(column, systemSliceFields)) {
+                    throw new IllegalArgumentException("CALCULATE_SYSTEM_SLICE_OVERRIDE_DENIED: " + field);
+                }
+            } else if (retained.add(source)) {
+                remaining.add(column);
+            }
+        }
+
+        return List.copyOf(remaining);
+    }
+
+    private static boolean containsField(Set<String> fields, String candidate) {
+        if (fields == null || fields.isEmpty()) {
+            return false;
+        }
+        String base = baseField(candidate);
+        for (String field : fields) {
+            if (field.equals(candidate) || baseField(field).equals(base)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isConstrained(DbColumn column, Set<String> systemFields) {
+        if (systemFields.isEmpty()) return false;
+        if (containsField(systemFields, column.getName())) return true;
+        return column instanceof CalculatedDbColumn calculated && calculated.getReferencedColumns().stream()
+                .anyMatch(ref -> containsField(systemFields, ref.getName()));
+    }
+
+    private static String baseField(String field) {
+        if (field == null) {
+            return "";
+        }
+        int idx = field.indexOf('$');
+        return (idx >= 0 ? field.substring(0, idx) : field).toLowerCase(Locale.ROOT);
     }
 
     public List<String> getSelectedFields() {

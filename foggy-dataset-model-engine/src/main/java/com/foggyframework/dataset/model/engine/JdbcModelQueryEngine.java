@@ -90,6 +90,7 @@ import java.sql.Connection;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -537,7 +538,8 @@ public class JdbcModelQueryEngine implements QueryEngine {
                     postAggregateSlice, aggregateSourceColumns, resultDialect,
                     reference -> queryRequest.hasGroupBy()
                             ? windowDependencyProjection(systemBundlesContext, reference) : reference, calculatedColumns,
-                    needsSubtotalWeights(queryRequest, jdbcQuery) ? subtotalAverages : null);
+                    needsSubtotalWeights(queryRequest, jdbcQuery) ? subtotalAverages : null,
+                    postAggregatePartitions(queryRequest, context, projections));
             if (stagePlan.requiresPostAggregateRenderer()) {
                 generateWithPostAggregateWrapping(systemBundlesContext, queryRequest, jdbcQuery, domainTransportInjection, stagePlan);
             } else if (stagePlan.requiresWindowResultRenderer()) {
@@ -727,6 +729,19 @@ public class JdbcModelQueryEngine implements QueryEngine {
     // ------------------------------------------------------------------
     // CTE Wrapping: Two-Stage SQL generation for Window Calculated Fields
     // ------------------------------------------------------------------
+
+    private Map<String, List<String>> postAggregatePartitions(DbQueryRequestDef request, ModelResultContext context,
+                                                               List<ProjectionBinding> projections) {
+        Map<String, List<String>> partitions = new LinkedHashMap<>();
+        if (request.getPostAggregateCalculations() != null) {
+            for (var post : request.getPostAggregateCalculations()) {
+                if (post.getRemovedGroupKeys().isEmpty()) continue;
+                partitions.put(post.getName(), buildCalculateQueryContext(request, context)
+                        .partitionAliases(projections, post.getRemovedGroupKeys(), groupAggregations));
+            }
+        }
+        return partitions;
+    }
 
     private void normalizePostAggregateCalculations(DbQueryRequestDef queryRequest) {
         List<PostAggregateCalculationDef> normalized = queryRequest.getPostAggregateCalculations() == null

@@ -4,6 +4,7 @@ import com.foggyframework.core.utils.StringUtils;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
+import com.foggyframework.dataset.model.engine.expression.CalculateExpressionAnalyzer;
 import com.foggyframework.dataset.model.engine.expression.CalculatedFieldService;
 import com.foggyframework.dataset.model.engine.expression.InlineExpressionParser;
 import com.foggyframework.dataset.model.engine.expression.SqlExpressionAnalysis;
@@ -117,6 +118,18 @@ public final class PostAggregateRatioToTotalSupport {
         if (selectedAggregateAliases == null || selectedAggregateAliases.isEmpty()) {
             return null;
         }
+        if (expression.toLowerCase(Locale.ROOT).contains("calculate")) {
+            Exp root;
+            try {
+                root = CalculatedFieldService.compileExpression(expression);
+            } catch (RuntimeException invalid) {
+                return null; // Let normal expression validation report the syntax error.
+            }
+            var ratio = CalculateExpressionAnalyzer.aliasRatio(root, selectedAggregateAliases, name);
+            if (ratio != null) {
+                return PostAggregateCalculationDef.calculatedRatio(name, ratio.measure(), ratio.format(), ratio.removed());
+            }
+        }
         String normalized = stripOuterParentheses(expression.toLowerCase(Locale.ROOT)
                 .replaceAll("\\s+", "")
                 .replace("\"", "")
@@ -158,8 +171,7 @@ public final class PostAggregateRatioToTotalSupport {
         return (alias + "/sum(" + alias + ")over()").equals(normalized)
                 || (alias + "/nullif(sum(" + alias + ")over(),0)").equals(normalized)
                 || (alias + "/sum(" + alias + ")").equals(normalized)
-                || (alias + "/nullif(sum(" + alias + "),0)").equals(normalized)
-                || matchesCalculateRemoveGrandTotal(normalized, alias);
+                || (alias + "/nullif(sum(" + alias + "),0)").equals(normalized);
     }
 
     private static boolean matchesCumulativeRatioToGrandTotal(String normalized, String alias) {
@@ -186,13 +198,6 @@ public final class PostAggregateRatioToTotalSupport {
 
     private static String cumulativeSumExpressionWithoutFrame(String alias) {
         return "sum(" + alias + ")over(orderby" + alias + "desc)";
-    }
-
-    private static boolean matchesCalculateRemoveGrandTotal(String normalized, String alias) {
-        String calculatePrefix = alias + "/calculate(sum(" + alias + "),remove(";
-        String nullifCalculatePrefix = alias + "/nullif(calculate(sum(" + alias + "),remove(";
-        return (normalized.startsWith(calculatePrefix) && normalized.endsWith("))"))
-                || (normalized.startsWith(nullifCalculatePrefix) && normalized.endsWith(")),0)"));
     }
 
     private static String stripOuterParentheses(String expression) {

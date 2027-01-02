@@ -1,9 +1,13 @@
 package com.foggyframework.dataset.model.def.query.request;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.annotations.ApiModelProperty;
-import lombok.AllArgsConstructor;
+import lombok.AccessLevel;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+import java.util.List;
 
 /**
  * Post-aggregate calculated alias definition.
@@ -14,7 +18,6 @@ import lombok.NoArgsConstructor;
  */
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 public class PostAggregateCalculationDef {
 
     @ApiModelProperty(value = "Output alias", example = "salesShare")
@@ -31,4 +34,24 @@ public class PostAggregateCalculationDef {
 
     @ApiModelProperty(value = "Output format. v1.6 supports ratio or percent", example = "ratio")
     private String format = "ratio";
+
+    // Compiler metadata for a normalized CALCULATE expression, never trusted request SQL.
+    @JsonIgnore
+    @Setter(AccessLevel.NONE)
+    private List<String> removedGroupKeys = List.of();
+
+    public PostAggregateCalculationDef(String name, String kind, String measure, String scope, String format) {
+        this.name = name;
+        this.kind = kind;
+        this.measure = measure;
+        this.scope = scope;
+        this.format = format;
+    }
+
+    public static PostAggregateCalculationDef calculatedRatio(String name, String measure, String format,
+                                                              List<String> removedGroupKeys) {
+        var result = new PostAggregateCalculationDef(name, "ratioToTotal", measure, "grandTotal", format);
+        result.removedGroupKeys = List.copyOf(removedGroupKeys);
+        return result;
+    }
 }
