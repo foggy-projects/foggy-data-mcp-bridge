@@ -9,6 +9,7 @@ import com.foggyframework.dataset.model.def.query.request.GroupRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
+import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryResponse;
@@ -267,6 +268,40 @@ class QueryCacheSemanticsTest {
         var same = run(post("cumulativeSum"), 0, 10, true, false);
         assertEquals(control.getPagingResult().getItems(), same.getPagingResult().getItems());
         assertTrue(same.getCacheConfig().isL1CacheHit(), "Repeated cumulative sum should hit L1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void hiddenWindowInputIsNotExposedByTheResultCache(boolean l1) {
+        Supplier<DbQueryRequestDef> query = () -> {
+            var r = request("warehouse", "prev");
+            var group = new GroupRequestDef();
+            group.setField("warehouse");
+            r.setGroupBy(List.of(group));
+            var lag = new CalculatedFieldDef("prev", "LAG(n)");
+            lag.setWindowOrderBy(List.of(new WindowOrderDef("warehouse", "asc")));
+            r.setCalculatedFields(new ArrayList<>(List.of(new CalculatedFieldDef("n", "SUM(weight)"), lag)));
+            return r;
+        };
+        var publicQuery = query.get();
+        publicQuery.getColumns().add("n");
+        var visible = run(publicQuery, 0, 10, l1, !l1);
+        assertTrue(((Map<?, ?>) visible.getPagingResult().getItems().get(0)).containsKey("n"));
+        var control = run(query.get(), 0, 10, false, false);
+        var cold = run(query.get(), 0, 10, l1, !l1);
+        var warm = run(query.get(), 0, 10, l1, !l1);
+        for (var result : List.of(control, cold, warm)) {
+            assertEquals(2L, result.getPagingResult().getTotal());
+            assertFalse(((Map<?, ?>) result.getPagingResult().getTotalData()).containsKey("n"));
+            for (Object item : result.getPagingResult().getItems()) {
+                Map<?, ?> row = (Map<?, ?>) item;
+                assertFalse(row.containsKey("n"));
+                if ("B".equals(row.get("warehouse"))) assertEquals(32, ((Number) row.get("prev")).intValue());
+                else assertNull(row.get("prev"));
+            }
+        }
+        assertFalse(l1 ? cold.getCacheConfig().isL1CacheHit() : cold.getCacheConfig().isL2CacheHit());
+        assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
     }
 
     @ParameterizedTest

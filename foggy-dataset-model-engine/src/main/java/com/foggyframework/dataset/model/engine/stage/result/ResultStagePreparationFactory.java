@@ -9,6 +9,7 @@ import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculati
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.formula.ProjectionFilterValues;
+import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.OrderBySqlRenderer;
 import com.foggyframework.dataset.model.engine.stage.QueryStagePlan;
@@ -517,11 +518,7 @@ public final class ResultStagePreparationFactory {
     }
 
     private static String projectionAlias(DbColumn column) {
-        if (column instanceof DbQueryColumn && StringUtils.isNotEmpty(column.getName())) {
-            return column.getName();
-        }
-        return StringUtils.isNotEmpty(column.getAlias())
-                ? column.getAlias() : column.getName();
+        return CteProjectionNames.outputOf(column);
     }
 
     private String resultOutputAlias(

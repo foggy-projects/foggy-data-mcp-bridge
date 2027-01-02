@@ -1565,7 +1565,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     private DbColumn windowDependencyProjection(SystemBundlesContext systemBundlesContext,
                                                 DbQueryColumn reference) {
-        DbAggregation aggregation = groupAggregations.projection(reference).operation();
+        ProjectionBinding input = groupAggregations.projection(reference);
+        // A hidden input is emitted at the same stage as its visible equivalent.
+        // Its expression already contains the aggregate. Only group a row input here.
+        if (input.alreadyAggregated() || input.window()) return reference;
+        DbAggregation aggregation = input.operation();
         if (aggregation == null
                 || aggregation == DbAggregation.NONE
                 || aggregation == DbAggregation.WINDOW) {
