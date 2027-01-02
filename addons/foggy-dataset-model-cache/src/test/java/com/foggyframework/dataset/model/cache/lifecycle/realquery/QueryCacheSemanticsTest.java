@@ -646,6 +646,33 @@ class QueryCacheSemanticsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void rankMultiplierSurvivesCacheHits(boolean l1) {
+        String rank = "RANK() OVER (ORDER BY n DESC)";
+        for (boolean scaledFirst : List.of(true, false)) {
+            provider.evict(MODEL);
+            for (int round = 0; round < 2; round++) {
+                for (boolean scaled : List.of(scaledFirst, !scaledFirst)) {
+                    var r = request("id", "SUM(id) AS n", "v");
+                    var key = new GroupRequestDef();
+                    key.setField("id");
+                    r.setGroupBy(List.of(key));
+                    String expression = !scaled ? rank : round == 0 ? "100 * " + rank : rank + " * 100";
+                    r.setCalculatedFields(List.of(new CalculatedFieldDef("v", expression)));
+                    var result = run(r, 0, 10, l1, !l1);
+                    assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                    var page = result.getPagingResult();
+                    assertEquals(4L, page.getTotal());
+                    for (var item : page.getItems()) {
+                        var row = (Map<?, ?>) item;
+                        int position = 5 - ((Number) row.get("id")).intValue();
+                        assertEquals(position * (scaled ? 100 : 1), ((Number) row.get("v")).intValue());
+                    }
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void averageBranchTypesPreservePrecisionOnCacheHits(boolean l1) {
         for (int round = 0; round < 2; round++) {
             for (String input : List.of("NULLIF(id,0)", "COALESCE(NULL,id)", "IF(id<1,NULL,id)")) {

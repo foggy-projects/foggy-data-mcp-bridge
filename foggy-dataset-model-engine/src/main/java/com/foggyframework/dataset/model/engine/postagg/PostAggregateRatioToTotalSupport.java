@@ -116,7 +116,7 @@ public final class PostAggregateRatioToTotalSupport {
         }
         Matcher rankSugar = RANK_BY_MEASURE_SUGAR_PATTERN.matcher(expression);
         if (rankSugar.matches()) {
-            return new PostAggregateCalculationDef(name, "rankByMeasure", rankSugar.group(1), "grandTotal", "value");
+            return PostAggregateCalculationDef.rank(name, rankSugar.group(1), false);
         }
         if (selectedAggregateAliases == null || selectedAggregateAliases.isEmpty()) {
             return null;
@@ -168,12 +168,12 @@ public final class PostAggregateRatioToTotalSupport {
                 }
             }
             if (matchesRankByMeasure(normalized, lowerAlias)) {
-                return new PostAggregateCalculationDef(name, "rankByMeasure", alias, "grandTotal", "value");
+                return PostAggregateCalculationDef.rank(name, alias, "percent".equals(format));
             }
         }
         if ("rank()".equals(normalized)) {
-            return new PostAggregateCalculationDef(name, "rankByMeasure",
-                    selectedAggregateAliases.iterator().next(), "grandTotal", "value");
+            return PostAggregateCalculationDef.rank(name, selectedAggregateAliases.iterator().next(),
+                    "percent".equals(format));
         }
         return null;
     }

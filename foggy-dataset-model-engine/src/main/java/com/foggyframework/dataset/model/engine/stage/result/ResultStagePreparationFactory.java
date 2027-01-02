@@ -444,7 +444,8 @@ public final class ResultStagePreparationFactory {
             case "cumulativeSum" -> cumulativeSumSql(calc, measureRef);
             case "cumulativeRatioToTotal" -> formatRatioPostAggregate(calc,
                     cumulativeSumSql(calc, measureRef) + " / NULLIF(SUM(" + measureRef + ") OVER (), 0)");
-            case "rankByMeasure" -> "RANK() OVER (ORDER BY " + measureRef + " DESC)";
+            case "rankByMeasure" -> (calc.getWindowMultiplier() == 100 ? "100 * " : "")
+                    + "RANK() OVER (ORDER BY " + measureRef + " DESC)";
             default -> throw RX.throwAUserTip(
                     "POST_AGGREGATE_CALCULATION_UNSUPPORTED: unsupported kind '"
                             + kind + "' for '" + calc.getName() + "'.");

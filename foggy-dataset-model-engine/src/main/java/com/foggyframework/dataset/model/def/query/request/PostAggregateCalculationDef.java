@@ -45,10 +45,16 @@ public class PostAggregateCalculationDef {
     @Setter(AccessLevel.NONE)
     private boolean defaultWindowFrame;
 
-    // Keep a literal factor on a window sum without changing the public "value" format.
+    // Preserve a literal factor on window sums and ranks without changing their "value" format.
     @JsonIgnore
     @Setter(AccessLevel.NONE)
     private int windowMultiplier = 1;
+
+    public static PostAggregateCalculationDef rank(String name, String measure, boolean scaled) {
+        var result = new PostAggregateCalculationDef(name, "rankByMeasure", measure, "grandTotal", "value");
+        if (scaled) result.windowMultiplier = 100;
+        return result;
+    }
 
     public static PostAggregateCalculationDef cumulative(String name, String kind, String measure, String format,
                                                         boolean defaultWindowFrame) {
