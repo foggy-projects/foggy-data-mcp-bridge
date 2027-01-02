@@ -71,11 +71,12 @@ public class QueryFingerprintBuilder {
         }
 
         ConditionExtractResult result = extractConditionsFromRequest(request);
+        // L1 reuses the complete ordered result. The count marks the boundary between
+        // public projections and definition signatures, including duplicate occurrences.
         List<String> columns = new ArrayList<>();
         if (request.getColumns() != null) columns.addAll(request.getColumns());
         int selected = columns.size();
         addCalculationSignatures(request, context, columns, result);
-        Collections.sort(columns);
         builder.columns(columns).calculatedFieldCount(columns.size() - selected);
 
         // 提取分组
@@ -110,13 +111,14 @@ public class QueryFingerprintBuilder {
     private void addCalculationSignatures(DbQueryRequestDef request, ModelResultContext context,
                                           List<String> columns, ConditionExtractResult result) {
         Set<String> declared = new HashSet<>();
+        List<PostAggregateCalculationDef> converted = new ArrayList<>();
         if (request.getCalculatedFields() != null && !request.getCalculatedFields().isEmpty()) {
             var aliases = PostAggregateRatioToTotalSupport.selectedAggregateAliases(request);
             for (var field : request.getCalculatedFields()) {
                 declared.add(field.getName());
                 var post = PostAggregateRatioToTotalSupport.toCalculation(field, aliases);
                 if (post != null) {
-                    columns.add(postAggregateSignature(post, result));
+                    converted.add(post);
                     continue;
                 }
                 var order = field.getWindowOrderBy() == null ? null : field.getWindowOrderBy().stream()
@@ -129,11 +131,14 @@ public class QueryFingerprintBuilder {
                 result.hasNonDeterministic |= containsNonDeterministicFunction(field.getExpression());
             }
         }
+        // Match JdbcModelQueryEngine.normalizePostAggregateCalculations at both lookup
+        // and write: explicit post-aggregate outputs precede converted shorthand.
         if (request.getPostAggregateCalculations() != null) {
             for (var post : request.getPostAggregateCalculations()) {
                 columns.add(postAggregateSignature(post, result));
             }
         }
+        for (var post : converted) columns.add(postAggregateSignature(post, result));
         if (context.getCalculatedColumns() != null) {
             for (CalculatedDbColumn bound : context.getCalculatedColumns()) {
                 result.hasNonDeterministic |= containsNonDeterministicFunction(bound.getDeclare());

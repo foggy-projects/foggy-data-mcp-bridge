@@ -429,9 +429,11 @@ class QueryCacheSemanticsTest {
             }
             var first = run(query.get(), 0, 10, l1, !l1);
             var warm = run(query.get(), 0, 10, l1, !l1);
+            assertFalse(l1 ? first.getCacheConfig().isL1CacheHit() : first.getCacheConfig().isL2CacheHit());
             for (var result : List.of(first, warm)) {
                 assertEquals(control.getItems(), result.getPagingResult().getItems());
                 assertEquals(control.getTotalData(), result.getPagingResult().getTotalData());
+                assertEquals(query.get().getColumns(), columnOrder(result));
             }
             assertTrue(l1 ? warm.getCacheConfig().isL1CacheHit() : warm.getCacheConfig().isL2CacheHit());
         }
@@ -495,6 +497,27 @@ class QueryCacheSemanticsTest {
                     assertEquals(53, ((Number) row.get("v")).intValue());
                     if ("B".equals(row.get("warehouse"))) assertEquals(52, ((Number) row.get("prev")).intValue());
                 }
+            }
+        }
+    }
+
+    private static List<?> columnOrder(ModelResultContext result) {
+        return new ArrayList<>(((Map<?, ?>) result.getPagingResult().getItems().get(0)).keySet());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void reversingProjectionWarmsAnIndependentEntry(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (var fields : List.of(List.of("id", "pieces"), List.of("pieces", "id"))) {
+                var columns = fields.toArray(String[]::new);
+                var control = run(request(columns), 0, 10, false, false);
+                var cached = run(request(columns), 0, 10, l1, !l1);
+                assertEquals(fields, columnOrder(control));
+                assertEquals(columnOrder(control), columnOrder(cached));
+                assertEquals(control.getPagingResult().getItems(), cached.getPagingResult().getItems());
+                assertEquals(control.getPagingResult().getTotalData(), cached.getPagingResult().getTotalData());
+                assertEquals(round == 1, l1 ? cached.getCacheConfig().isL1CacheHit() : cached.getCacheConfig().isL2CacheHit());
             }
         }
     }

@@ -360,4 +360,16 @@ class QueryCacheKeyBuilderStrongIdentityTest {
         when(model.getName()).thenReturn(modelName);
         return model;
     }
+
+    @Test void keysAreIsolatedFromThePreviousUnorderedFormat() {
+        var context = trackedJdbc("OrderAlias", "OrderModel", "tenant-a", "catalog:1", "binding:1", true);
+        var l1 = keyBuilder.buildL1CacheKey(context, AUTHORIZATION);
+        var l2 = keyBuilder.buildL2CacheKey("OrderModel", SQL, List.of(1), context);
+        assertNotNull(l1);
+        assertNotNull(l2);
+        // Captured with the v18 builder and the same single-column fixture. Even an
+        // unchanged projection must not reuse an entry from the unordered key space.
+        assertNotEquals("qc:l1:OrderAlias:25dca53306b84187c5364a5ce24efba33d09f7cab66899df7045f983720dad3f", l1);
+        assertNotEquals("qc:l2:OrderModel:849108cc8ae38794a4b72085a1de524facc179708d46c9573d06db7ec95f4a07", l2);
+    }
 }

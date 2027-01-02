@@ -235,9 +235,8 @@ class QueryFingerprintTest {
 
     @Test
     @Order(11)
-    @DisplayName("toCacheKey - 列顺序不影响缓存键（列已排序）")
-    void testToCacheKey_ColumnOrderDoesNotMatter() {
-        // 注意：columns 在构建时应该已排序
+    @DisplayName("toCacheKey - 同一组列的不同输出顺序使用不同的键")
+    void testToCacheKey_ColumnOrderMatters() {
         QueryFingerprint fp1 = QueryFingerprint.builder()
                 .modelName("TestModel")
                 .securityPolicyHash("test-policy")
@@ -249,12 +248,13 @@ class QueryFingerprintTest {
         QueryFingerprint fp2 = QueryFingerprint.builder()
                 .modelName("TestModel")
                 .securityPolicyHash("test-policy")
-                .columns(Arrays.asList("a", "b", "c"))  // 相同列，相同顺序
+                .columns(Arrays.asList("c", "b", "a"))
                 .hasRawSql(false)
                 .hasNonDeterministic(false)
                 .build();
 
-        assertEquals(fp1.toCacheKey(), fp2.toCacheKey());
+        assertNotNull(fp1.toCacheKey());
+        assertNotEquals(fp1.toCacheKey(), fp2.toCacheKey());
     }
 
     @Test

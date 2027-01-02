@@ -24,7 +24,7 @@ public class QueryFingerprint {
     private String modelName;
 
     /**
-     * 查询列（排序后）
+     * 按请求顺序保存公开投影，末尾追加 calculatedFieldCount 个定义签名。
      */
     private List<String> columns;
 

@@ -182,8 +182,8 @@ class QueryFingerprintBuilderTest {
 
     @Test
     @Order(6)
-    @DisplayName("build - 列排序后一致")
-    void testBuild_ColumnsSorted() {
+    @DisplayName("build - 公开投影保留列序，交换列后不可复用同一个结果")
+    void orderedProjectionIsPartOfTheLookupKey() {
         DbQueryRequestDef queryRequest = new DbQueryRequestDef();
         queryRequest.setQueryModel("TestModel");
         queryRequest.setColumns(Arrays.asList("c", "a", "b"));
@@ -192,8 +192,12 @@ class QueryFingerprintBuilderTest {
 
         QueryFingerprint fingerprint = builder.build(context);
 
-        // 列应该被排序
-        assertEquals(Arrays.asList("a", "b", "c"), fingerprint.getColumns());
+        assertEquals(List.of("c", "a", "b"), fingerprint.getColumns());
+        assertNotNull(fingerprint.toCacheKey());
+        queryRequest.setColumns(List.of("a", "b", "c"));
+        assertNotEquals(fingerprint.toCacheKey(), builder.build(context).toCacheKey());
+        queryRequest.setColumns(List.of("c", "a", "b"));
+        assertEquals(fingerprint.toCacheKey(), builder.build(context).toCacheKey());
     }
 
     @Test
@@ -618,6 +622,8 @@ class QueryFingerprintBuilderTest {
         String lookup = builder.build(createContext(request)).toCacheKey();
         assertNotNull(lookup);
         assertNull(metric.getCompiledExp());
+        request.setCalculatedFields(List.of(share, metric));
+        assertEquals(lookup, builder.build(createContext(request)).toCacheKey());
         CalculatedFieldService.compiledExpression(metric);
         assertEquals(lookup, builder.build(createContext(request)).toCacheKey());
         request.setCalculatedFields(List.of(metric));
@@ -655,5 +661,24 @@ class QueryFingerprintBuilderTest {
 
     private AuthorizationSignature protectedSignature(String value) {
         return new AuthorizationSignature("AUTH:" + value, false, null);
+    }
+
+    @Test void postAggregateOutputOrderSurvivesNormalization() {
+        var request = new DbQueryRequestDef();
+        request.setQueryModel("TestModel");
+        request.setColumns(List.of("warehouse", "n"));
+        var amount = new CalculatedFieldDef("n", "SUM(pieces)");
+        var ratio = new CalculatedFieldDef("share", "ratio_to_total(n)");
+        var rank = new PostAggregateCalculationDef("pos", "rankByMeasure", "n", "grandTotal", "value");
+        var share = new PostAggregateCalculationDef("share", "ratioToTotal", "n", "grandTotal", "ratio");
+        request.setCalculatedFields(List.of(ratio, amount));
+        request.setPostAggregateCalculations(List.of(rank));
+        String lookup = builder.build(createContext(request)).toCacheKey();
+        assertNotNull(lookup);
+        request.setCalculatedFields(List.of(amount));
+        request.setPostAggregateCalculations(List.of(rank, share));
+        assertEquals(lookup, builder.build(createContext(request)).toCacheKey());
+        request.setPostAggregateCalculations(List.of(share, rank));
+        assertNotEquals(lookup, builder.build(createContext(request)).toCacheKey());
     }
 }
