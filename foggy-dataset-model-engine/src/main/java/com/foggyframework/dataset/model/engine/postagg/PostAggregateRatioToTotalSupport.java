@@ -150,11 +150,19 @@ public final class PostAggregateRatioToTotalSupport {
             if (matchesRatioToGrandTotal(normalized, lowerAlias)) {
                 return new PostAggregateCalculationDef(name, "ratioToTotal", alias, "grandTotal", format);
             }
-            if (matchesCumulativeRatioToGrandTotal(normalized, lowerAlias)) {
-                return new PostAggregateCalculationDef(name, "cumulativeRatioToTotal", alias, "grandTotal", format);
-            }
-            if (matchesCumulativeSum(normalized, lowerAlias)) {
-                return new PostAggregateCalculationDef(name, "cumulativeSum", alias, "grandTotal", "value");
+            for (boolean defaultFrame : new boolean[]{true, false}) {
+                String sum = defaultFrame ? cumulativeSumExpressionWithoutFrame(lowerAlias)
+                        : cumulativeSumExpression(lowerAlias);
+                if (sum.equals(normalized)) {
+                    return PostAggregateCalculationDef.cumulative(name, "cumulativeSum", alias, format, defaultFrame);
+                }
+                boolean scaled = "ratio".equals(format) && normalized.startsWith(sum + "*100/");
+                String numerator = scaled ? sum + "*100" : sum;
+                if ((numerator + "/sum(" + lowerAlias + ")over()").equals(normalized)
+                        || (numerator + "/nullif(sum(" + lowerAlias + ")over(),0)").equals(normalized)) {
+                    return PostAggregateCalculationDef.cumulative(name, "cumulativeRatioToTotal", alias,
+                            scaled ? "percent" : format, defaultFrame);
+                }
             }
             if (matchesRankByMeasure(normalized, lowerAlias)) {
                 return new PostAggregateCalculationDef(name, "rankByMeasure", alias, "grandTotal", "value");
@@ -172,20 +180,6 @@ public final class PostAggregateRatioToTotalSupport {
                 || (alias + "/nullif(sum(" + alias + ")over(),0)").equals(normalized)
                 || (alias + "/sum(" + alias + ")").equals(normalized)
                 || (alias + "/nullif(sum(" + alias + "),0)").equals(normalized);
-    }
-
-    private static boolean matchesCumulativeRatioToGrandTotal(String normalized, String alias) {
-        String cumulativeSum = cumulativeSumExpression(alias);
-        String cumulativeSumWithoutFrame = cumulativeSumExpressionWithoutFrame(alias);
-        return (cumulativeSum + "/sum(" + alias + ")over()").equals(normalized)
-                || (cumulativeSum + "/nullif(sum(" + alias + ")over(),0)").equals(normalized)
-                || (cumulativeSumWithoutFrame + "/sum(" + alias + ")over()").equals(normalized)
-                || (cumulativeSumWithoutFrame + "/nullif(sum(" + alias + ")over(),0)").equals(normalized);
-    }
-
-    private static boolean matchesCumulativeSum(String normalized, String alias) {
-        return cumulativeSumExpression(alias).equals(normalized)
-                || cumulativeSumExpressionWithoutFrame(alias).equals(normalized);
     }
 
     private static boolean matchesRankByMeasure(String normalized, String alias) {

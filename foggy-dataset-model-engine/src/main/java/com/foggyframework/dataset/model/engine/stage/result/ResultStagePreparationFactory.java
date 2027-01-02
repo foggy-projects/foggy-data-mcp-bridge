@@ -434,18 +434,20 @@ public final class ResultStagePreparationFactory {
         return switch (kind) {
             case "ratioToTotal" -> formatRatioPostAggregate(
                     calc, measureRef + " / NULLIF(SUM(" + measureRef + ") OVER (" + partition + "), 0)");
-            case "cumulativeSum" -> "SUM(" + measureRef + ") OVER (ORDER BY " + measureRef
-                    + " DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
-            case "cumulativeRatioToTotal" -> formatRatioPostAggregate(
-                    calc,
-                    "SUM(" + measureRef + ") OVER (ORDER BY " + measureRef
-                            + " DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
-                            + " / NULLIF(SUM(" + measureRef + ") OVER (), 0)");
+            case "cumulativeSum" -> cumulativeSumSql(calc, measureRef);
+            case "cumulativeRatioToTotal" -> formatRatioPostAggregate(calc,
+                    cumulativeSumSql(calc, measureRef) + " / NULLIF(SUM(" + measureRef + ") OVER (), 0)");
             case "rankByMeasure" -> "RANK() OVER (ORDER BY " + measureRef + " DESC)";
             default -> throw RX.throwAUserTip(
                     "POST_AGGREGATE_CALCULATION_UNSUPPORTED: unsupported kind '"
                             + kind + "' for '" + calc.getName() + "'.");
         };
+    }
+
+    private static String cumulativeSumSql(PostAggregateCalculationDef calc, String measureRef) {
+        String frame = calc.isDefaultWindowFrame() ? "" : " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
+        String factor = calc.getWindowMultiplier() == 100 ? "100e0 * " : "";
+        return factor + "SUM(" + measureRef + ") OVER (ORDER BY " + measureRef + " DESC" + frame + ")";
     }
 
     private String formatRatioPostAggregate(PostAggregateCalculationDef calc, String expr) {

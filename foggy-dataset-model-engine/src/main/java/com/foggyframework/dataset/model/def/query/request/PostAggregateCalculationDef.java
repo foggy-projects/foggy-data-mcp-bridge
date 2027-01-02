@@ -40,6 +40,25 @@ public class PostAggregateCalculationDef {
     @Setter(AccessLevel.NONE)
     private List<String> removedGroupKeys = List.of();
 
+    // An unframed ordered SUM keeps SQL peer semantics. Named cumulative operations use ROWS.
+    @JsonIgnore
+    @Setter(AccessLevel.NONE)
+    private boolean defaultWindowFrame;
+
+    // Keep a literal factor on a window sum without changing the public "value" format.
+    @JsonIgnore
+    @Setter(AccessLevel.NONE)
+    private int windowMultiplier = 1;
+
+    public static PostAggregateCalculationDef cumulative(String name, String kind, String measure, String format,
+                                                        boolean defaultWindowFrame) {
+        boolean sum = "cumulativeSum".equals(kind);
+        var result = new PostAggregateCalculationDef(name, kind, measure, "grandTotal", sum ? "value" : format);
+        result.defaultWindowFrame = defaultWindowFrame;
+        if (sum && "percent".equals(format)) result.windowMultiplier = 100;
+        return result;
+    }
+
     public PostAggregateCalculationDef(String name, String kind, String measure, String scope, String format) {
         this.name = name;
         this.kind = kind;

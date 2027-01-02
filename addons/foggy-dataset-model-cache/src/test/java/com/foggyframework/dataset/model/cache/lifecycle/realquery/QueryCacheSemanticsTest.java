@@ -555,4 +555,30 @@ class QueryCacheSemanticsTest {
             }
         }
     }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void orderedSumFramesDoNotShareCacheEntries(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (String variant : List.of("default", "rows", "scaled")) {
+                boolean rows = "rows".equals(variant);
+                boolean scaled = "scaled".equals(variant);
+                var query = request("id", "SUM(pieces) AS n", "v");
+                var key = new GroupRequestDef();
+                key.setField("id");
+                query.setGroupBy(List.of(key));
+                String frame = rows ? " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW" : "";
+                query.setCalculatedFields(List.of(new CalculatedFieldDef("v",
+                        "SUM(n) OVER (ORDER BY n DESC" + frame + ")" + (scaled ? " * 100" : ""))));
+                var result = run(query, 0, 10, l1, !l1);
+                assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                List<Integer> values = new ArrayList<>();
+                for (Object item : result.getPagingResult().getItems()) {
+                    values.add(((Number) ((Map<?, ?>) item).get("v")).intValue());
+                }
+                values.sort(Integer::compareTo);
+                assertEquals(rows ? List.of(1, 2, 3, 3)
+                        : scaled ? List.of(300, 300, 300, 300) : List.of(3, 3, 3, 3), values);
+            }
+        }
+    }
 }
