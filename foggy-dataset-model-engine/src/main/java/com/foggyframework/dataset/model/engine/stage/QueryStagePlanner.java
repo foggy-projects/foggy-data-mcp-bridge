@@ -190,15 +190,21 @@ public class QueryStagePlanner {
         );
     }
 
-    public static List<CalculatedDbColumn> requiredCalculations(DbQueryRequestDef request, JdbcQuery query,
-                                                               List<CalculatedDbColumn> calculations) {
-        if (calculations == null || calculations.isEmpty()) return List.of();
+    /** Result consumers other than SELECT, before walking their expression dependencies. */
+    public static Set<String> resultConsumerFields(DbQueryRequestDef request) {
         Set<String> required = new LinkedHashSet<>();
-        if (query != null && query.getSelect() != null) query.getSelect().getColumns().forEach(c -> required.add(c.getAlias()));
         if (request != null) {
             if (request.getOrderBy() != null) request.getOrderBy().forEach(o -> required.add(o.getField()));
             if (request.getPostSlice() != null) request.getPostSlice().forEach(s -> collectResultFilter(s, required));
         }
+        return required;
+    }
+
+    public static List<CalculatedDbColumn> requiredCalculations(DbQueryRequestDef request, JdbcQuery query,
+                                                               List<CalculatedDbColumn> calculations) {
+        if (calculations == null || calculations.isEmpty()) return List.of();
+        Set<String> required = resultConsumerFields(request);
+        if (query != null && query.getSelect() != null) query.getSelect().getColumns().forEach(c -> required.add(c.getAlias()));
         boolean changed;
         do {
             changed = false;

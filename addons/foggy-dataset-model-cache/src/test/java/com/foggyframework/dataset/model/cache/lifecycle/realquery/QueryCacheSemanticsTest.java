@@ -10,6 +10,7 @@ import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
 import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
+import com.foggyframework.dataset.model.engine.expression.QueryCalculationException;
 import com.foggyframework.dataset.model.plugins.result_set_filter.ModelResultContext;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryRequest;
 import com.foggyframework.dataset.model.semantic.domain.SemanticQueryResponse;
@@ -552,6 +553,39 @@ class QueryCacheSemanticsTest {
                 assertEquals(expected.get(i), ((Number) row.get("v")).doubleValue(), .0001);
                 assertEquals(control.getPagingResult().getItems(), result.getPagingResult().getItems());
                 assertEquals(control.getPagingResult().getTotalData(), result.getPagingResult().getTotalData());
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void cachedGroupCannotMaskInvalidHiddenConsumers(boolean l1) {
+        for (int round = 0; round < 2; round++) {
+            for (String consumer : List.of("none", "having", "postSlice", "order")) {
+                var r = request("warehouse", "SUM(id) AS n");
+                var key = new GroupRequestDef();
+                key.setField("warehouse");
+                r.setGroupBy(List.of(key));
+                var w = new CalculatedFieldDef("w", "LAG(q)");
+                w.setWindowOrderBy(List.of(new WindowOrderDef("warehouse", "asc")));
+                r.setCalculatedFields(List.of(new CalculatedFieldDef("q", "SUM(id)+id"), w));
+                if ("none".equals(consumer)) {
+                    var result = run(r, 0, 10, l1, !l1);
+                    assertEquals(2L, result.getPagingResult().getTotal());
+                    assertEquals(round == 1, l1 ? result.getCacheConfig().isL1CacheHit() : result.getCacheConfig().isL2CacheHit());
+                    continue;
+                }
+                if ("having".equals(consumer)) r.setHaving(List.of(new SliceRequestDef("q", ">", 0)));
+                if ("postSlice".equals(consumer)) r.setPostSlice(List.of(new SliceRequestDef("w", ">", 0)));
+                if ("order".equals(consumer)) {
+                    var order = new OrderRequestDef();
+                    order.setField("w");
+                    order.setDir("desc");
+                    r.setOrderBy(List.of(order));
+                }
+                var failure = assertThrows(RuntimeException.class, () -> run(r, 0, 10, l1, !l1));
+                var typed = QueryCalculationException.find(failure);
+                assertNotNull(typed, failure::getMessage);
+                assertEquals("UNGROUPED_COLUMN", typed.getCode());
             }
         }
     }

@@ -7,7 +7,7 @@ import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 
 import java.util.*;
 
-/** Checks the actual SELECT grain before JDBC replaces projections with aggregate wrappers. */
+/** Validate consumed expressions against the SELECT grain before JDBC wraps aggregate projections. */
 public final class GroupedProjectionValidator {
     private final GroupAggregations groups;
     private final Set<DbColumn> keys = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -18,6 +18,11 @@ public final class GroupedProjectionValidator {
     }
 
     public static void validate(List<ProjectionBinding> projections, GroupAggregations groups) {
+        validate(projections, groups, List.of());
+    }
+
+    public static void validate(List<ProjectionBinding> projections, GroupAggregations groups,
+                                List<CalculatedDbColumn> consumers) {
         var validator = new GroupedProjectionValidator(groups);
         for (var projection : projections) {
             if (projection.stage() == ProjectionBinding.Stage.GROUP_KEY) validator.keys.add(projection.source());
@@ -28,6 +33,8 @@ public final class GroupedProjectionValidator {
                 validator.check(column, column, new ArrayDeque<>());
             }
         }
+        // Hidden consumers read the same grain. They must never add their own keys to it.
+        for (var consumer : consumers) validator.check(consumer, consumer, new ArrayDeque<>());
     }
 
     private void check(CalculatedDbColumn root, CalculatedDbColumn expression, Deque<String> path) {

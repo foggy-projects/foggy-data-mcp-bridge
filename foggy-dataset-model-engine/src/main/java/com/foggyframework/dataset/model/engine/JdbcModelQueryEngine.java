@@ -402,6 +402,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
         AggregateMemberFilterPlanner.ensurePlanned(context, jdbcQueryModel);
 
         // 2. 加入切片条件。纯聚合 slice 视为聚合后过滤，自动写入 HAVING。
+        Set<String> havingFields = new LinkedHashSet<>();
         jdbcQuery.beginRequestConditionCompilation();
         try {
             boolean hasLiftedAggregateSlice = false;
@@ -418,6 +419,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                         if (phase == SliceConditionPhase.AGGREGATE) {
                             hasLiftedAggregateSlice = true;
                             buildHaving(context, jdbcQueryModel, jdbcQuery, sliceDef);
+                            collectSliceFields(sliceDef, havingFields);
                         } else {
                             buildSlice(context, jdbcQueryModel, jdbcQuery, sliceDef);
                         }
@@ -445,6 +447,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
                 }
                 for (SliceRequestDef havingDef : innerHaving) {
                     buildHaving(context, jdbcQueryModel, jdbcQuery, havingDef);
+                    collectSliceFields(havingDef, havingFields);
                 }
             }
         } finally {
@@ -469,7 +472,8 @@ public class JdbcModelQueryEngine implements QueryEngine {
         List<ProjectionBinding> projections = groupAggregations.select(
                 jdbcQuery.getSelect().getColumns(), queryRequest.hasGroupBy());
         if (queryRequest.hasGroupBy()) {
-            GroupedProjectionValidator.validate(projections, groupAggregations);
+            GroupedProjectionValidator.validate(projections, groupAggregations,
+                    groupedConsumers(queryRequest, havingFields));
             // Omitting the last constant key must not turn empty input into a single global row.
             if (projections.stream().anyMatch(p -> p.stage() == ProjectionBinding.Stage.CONSTANT)
                     && projections.stream().noneMatch(p -> p.stage() == ProjectionBinding.Stage.GROUP_KEY)) {
@@ -561,6 +565,16 @@ public class JdbcModelQueryEngine implements QueryEngine {
             clearAggregateRelationPushdowns(jdbcQueryModel);
         }
 
+    }
+
+    private List<CalculatedDbColumn> groupedConsumers(DbQueryRequestDef request, Set<String> havingFields) {
+        if (calculatedColumns == null || calculatedColumns.isEmpty()) return List.of();
+        Set<String> results = QueryStagePlanner.resultConsumerFields(request);
+        // HAVING resolves aggregate names, while result filters and orders can read output aliases.
+        return calculatedColumns.stream().filter(column ->
+                (column.hasAggregate() && havingFields.contains(column.getName()))
+                || (column.isResultStage() && (results.contains(column.getName()) || results.contains(column.getAlias()))))
+                .toList();
     }
 
     private QueryStagePlan attachQueryStagePlan(ModelResultContext context,
