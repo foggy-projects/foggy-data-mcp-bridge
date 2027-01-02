@@ -274,7 +274,7 @@ def main():
     required.append("QueryEngineBoundaryReviewTest")
     required.append("ExpressionConsistencyTest")
     if args.database == "sqlite":
-        required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest"]
+        required += ["SqlExpressionAnalysisTest", "QueryRequestValidationStepTest", "CteProjectionNamesTest"]
     if args.database in ["mysql8", "postgres"]:
         required += ["PivotSqlParityIT", "PivotCascadeGenerateSqlParityIT"]
     env = os.environ.copy()

@@ -8,6 +8,7 @@ import com.foggyframework.dataset.model.def.query.request.DbQueryRequestDef;
 import com.foggyframework.dataset.model.def.query.request.OrderRequestDef;
 import com.foggyframework.dataset.model.def.query.request.PostAggregateCalculationDef;
 import com.foggyframework.dataset.model.def.query.request.SliceRequestDef;
+import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbColumn;
@@ -73,7 +74,7 @@ public class QueryStagePlanner {
             for (CalculatedDbColumn column : calculatedColumns) if (column.hasWindow()) {
                 for (var ref : column.getReferencedColumns()) {
                     if (!(ref instanceof CalculatedDbColumn calc) || !calc.hasWindow())
-                        baseAliases.add(com.foggyframework.dataset.model.engine.JdbcModelQueryEngine.getCteProjectionAlias(ref));
+                        baseAliases.add(CteProjectionNames.outputOf(ref));
                 }
             }
         }

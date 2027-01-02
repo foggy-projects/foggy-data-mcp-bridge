@@ -184,6 +184,30 @@ class QueryEngineBindingRegressionTest extends EcommerceTestSupport {
     }
 
     @Test
+    void windowReadsTheSameStageColumnWhetherSelectedOrHidden() {
+        Consumer<SemanticQueryRequest> window = r -> {
+            var previous = new CalculatedFieldDef("prev", "LAG(orderPieces)");
+            previous.setWindowOrderBy(List.of(new WindowOrderDef("id", "asc")));
+            r.setCalculatedFields(List.of(previous));
+            r.setSlice(List.of(condition("id", ">", 1)));
+            r.setOrderBy(List.of(descending("id")));
+        };
+        checkWindowQuery(List.of("id", "prev"), window, hidden -> {
+            var visible = execute(List.of("id", "orderPieces", "prev"), window);
+            assertEquals(3L, hidden.getTotal());
+            assertEquals(visible.getTotal(), hidden.getTotal());
+            for (int i = 0; i < 3; i++) {
+                var row = hidden.getItems().get(i);
+                assertFalse(row.containsKey("orderPieces"));
+                assertEquals(4 - i, number(row.get("id")));
+                assertEquals(visible.getItems().get(i).get("prev"), row.get("prev"));
+                if (i == 2) assertNull(row.get("prev"));
+                else assertEquals(4, number(row.get("prev")));
+            }
+        });
+    }
+
+    @Test
     void windowKeepsAnUnselectedDetailOrderFieldAvailable() {
         checkWindowQuery(List.of("warehouse", "rn"), r -> {
             var rank = new CalculatedFieldDef("rn", "RANK()");

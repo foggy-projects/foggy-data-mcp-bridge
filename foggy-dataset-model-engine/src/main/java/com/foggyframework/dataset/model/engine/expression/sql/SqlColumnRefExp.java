@@ -4,6 +4,7 @@ import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
+import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
@@ -56,8 +57,7 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         DbQueryColumn column = ctx.resolveColumn(value);
         if (ctx.isResultStageReferences()) {
             // A stage reference is a symbol, not a macro expansion of its producer's SQL.
-            return SqlFragment.ofColumn(column, ctx.getDialect().quoteIdentifier(
-                    com.foggyframework.dataset.model.engine.JdbcModelQueryEngine.getCteProjectionAlias(column)));
+            return SqlFragment.ofColumn(column, ctx.getDialect().quoteIdentifier(CteProjectionNames.outputOf(column)));
         }
         if (ctx.isInsideAggregateFunctionArgument()
                 && column instanceof CalculatedDbColumn calcColumn

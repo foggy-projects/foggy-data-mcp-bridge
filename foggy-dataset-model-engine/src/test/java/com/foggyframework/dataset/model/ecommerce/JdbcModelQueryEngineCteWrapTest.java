@@ -325,8 +325,7 @@ class JdbcModelQueryEngineCteWrapTest extends CteWrapTestSupport {
         assertTrue(normalizedSql.contains("__POST_RESULT_STAGE__ AS"), sql);
         assertTrue(normalizedSql.toUpperCase().contains("SUM("), sql);
         assertTrue(normalizedSql.toUpperCase().contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"), sql);
-        assertTrue(engine.getValues().contains("COMPLETED"), "ordinary slice value should be bound");
-        assertTrue(engine.getValues().contains(threshold), "postSlice threshold should be bound");
+        assertEquals(List.of("COMPLETED", threshold), engine.getValues(), "slice must bind before postSlice");
 
         List<Map<String, Object>> actual = jdbcTemplate.queryForList(
                 sql, engine.getValues().toArray(new Object[0]));

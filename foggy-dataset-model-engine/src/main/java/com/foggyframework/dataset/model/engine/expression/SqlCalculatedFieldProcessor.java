@@ -5,7 +5,7 @@ import com.foggyframework.core.utils.StringUtils;
 import com.foggyframework.dataset.db.dialect.FDialect;
 import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
-import com.foggyframework.dataset.model.engine.JdbcModelQueryEngine;
+import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.spi.*;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
@@ -504,7 +504,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
      */
     private String resolveColumnSql(DbQueryColumn col, String alias, ApplicationContext appCtx, boolean asAlias) {
         if (asAlias) {
-            return dialect.quoteIdentifier(JdbcModelQueryEngine.getCteProjectionAlias(col));
+            return dialect.quoteIdentifier(CteProjectionNames.outputOf(col));
         } else {
             if (col instanceof CalculatedDbColumn) {
                 return ((CalculatedDbColumn) col).getDeclare();

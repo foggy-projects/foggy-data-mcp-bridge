@@ -38,6 +38,7 @@ import com.foggyframework.dataset.model.engine.pivot.transport.SqliteCteDomainRe
 import com.foggyframework.dataset.model.engine.pivot.transport.UnsupportedDomainRenderer;
 import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotalSupport;
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
+import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
 import com.foggyframework.dataset.model.engine.formula.ProjectionFilterValues;
 import com.foggyframework.dataset.model.engine.query.OrderByFieldBindings;
@@ -923,13 +924,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
      * </p>
      */
     public static String getCteProjectionAlias(DbColumn col) {
-        if (col instanceof DbQueryColumn && StringUtils.isNotEmpty(col.getName())) {
-            return col.getName();
-        }
-        if (StringUtils.isNotEmpty(col.getAlias())) {
-            return col.getAlias();
-        }
-        return col.getName();
+        return CteProjectionNames.outputOf(col);
     }
 
     private static class CteProjectedColumn extends DbColumnDelegate {
