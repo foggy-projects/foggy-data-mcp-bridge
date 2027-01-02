@@ -129,6 +129,35 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
                 row -> number(row.get(key)), row -> number(row.get("qty"))));
     }
 
+    private SemanticQueryResponse negativeAggregates(boolean total) {
+        return execute(List.of("warehouse", "id", "-AVG(orderWeight) AS av",
+                "-MAX(orderPieces) AS hi", "-MIN(orderPieces) AS lo"), r -> {
+            r.setWithSubtotals(true);
+            r.setReturnTotal(total);
+        });
+    }
+
+    private static Map<?, ?> subtotalA(SemanticQueryResponse response) {
+        return response.getItems().stream().filter(row -> "subtotal".equals(row.get("_rowType"))
+                && "A".equals(row.get("warehouse"))).findFirst().orElseThrow();
+    }
+
+    @Test void negativeAverageSubtotalKeepsSign() {
+        assertEquals(-16.0, number(subtotalA(negativeAggregates(true)).get("av")), 1e-8);
+    }
+
+    @Test void negativeMaximumSubtotalUsesOriginalExtremum() {
+        var subtotal = subtotalA(negativeAggregates(true));
+        assertEquals(-4.0, number(subtotal.get("hi")), 1e-8);
+        assertEquals(-2.0, number(subtotal.get("lo")), 1e-8);
+    }
+
+    @Test void pageOnlyGrandTotalKeepsAverageSign() {
+        var row = negativeAggregates(false).getItems().stream()
+                .filter(x -> "grandTotal".equals(x.get("_rowType"))).findFirst().orElseThrow();
+        assertEquals(-52.0 / 3, number(row.get("av")), 1e-8);
+    }
+
     @Test void havingThresholdForRenamedAverageRetainsFraction() {
         var plain = execute(List.of("warehouse", "orderPieces"), r -> {
             group(r, "orderPieces", "AVG");
@@ -258,6 +287,16 @@ class QueryEngineBoundaryReviewTest extends EcommerceTestSupport {
         assertEquals(groupRows(explicit, "fraction"), groupRows(full, "fraction"));
         assertEquals(groupRows(full, "fraction"), groupRows(rowsOnly, "fraction"));
         assertEquals(0.25, number(totalData(full, "fraction")), 1e-9);
+    }
+
+    @Test void negativeSubtotalsMatchDirectAggregationWithNulls() {
+        var rows = negativeAggregates(true);
+        var reference = execute(List.of("warehouse", "-AVG(orderWeight) AS av",
+                "-MAX(orderPieces) AS hi", "-MIN(orderPieces) AS lo"), r -> {});
+        for (String field : List.of("av", "hi", "lo")) {
+            assertEquals(number(inWarehouse(reference, "A", field)), number(subtotalA(rows).get(field)), 1e-8);
+            assertEquals(number(totalData(reference, field)), number(totalData(rows, field)), 1e-8);
+        }
     }
 
     @Test void singleAggregateMayUseItsOwnSourceName() {

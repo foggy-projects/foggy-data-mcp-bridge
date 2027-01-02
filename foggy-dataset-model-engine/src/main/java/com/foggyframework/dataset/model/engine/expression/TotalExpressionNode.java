@@ -131,6 +131,16 @@ public final class TotalExpressionNode {
         return aggregateLeaf;
     }
 
+    /** Sign applied to the projected result, excluding signs inside aggregate arguments. */
+    public boolean isNegatedProjection() {
+        if (kind != Kind.UNARY) return false;
+        return switch (token) {
+            case "-" -> !children.get(0).isNegatedProjection();
+            case "+" -> children.get(0).isNegatedProjection();
+            default -> false;
+        };
+    }
+
     public List<TotalExpressionNode> getChildren() {
         return Collections.unmodifiableList(children);
     }

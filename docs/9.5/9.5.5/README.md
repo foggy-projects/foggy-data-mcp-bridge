@@ -24,7 +24,7 @@ recorded_at: 2026-08-01
 | [DISTINCT 排序丢失 #145](workitems/BUG-145-distinct-order-by.md) | LOCALLY VERIFIED | 59 项专项、Windows/Linux 全量、五数据库、前端及原始 Chinook 重放通过；含 SQL Server 重复默认排序修复 |
 | [Mongo 逻辑条件组执行](workitems/BUG-mongo-logical-condition-groups.md) | LOCALLY VERIFIED | 修复多字段 OR 条件崩溃；3 项定向回归及下游 4 组真实查询通过 |
 | [Aggregate relation COUNT 外层汇总](workitems/BUG-aggregate-relation-count-rollup.md) | READY_FOR_REVIEW | COUNT 输出列外层改用 SUM，105 项定向回归与固定环境回读通过 |
-| [JDBC 查询隔离、聚合和分页](workitems/BUG-query-engine-aggregation-correctness.md) | LOCALLY VERIFIED | 覆盖计算字段隔离、聚合与别名绑定、均值与比率精度、窗口明细、数值过滤、分页及缓存，五库回归 2,109 项和引擎集成测试 514 项全部通过 |
+| [JDBC 查询隔离、聚合和分页](workitems/BUG-query-engine-aggregation-correctness.md) | LOCALLY VERIFIED | 覆盖字段与分组绑定、窗口去重、聚合精度、过滤、分页、小计和缓存。五库回归 2,209 项和引擎集成测试 514 项全部通过，含等价查询对照 |
 | [Artifact/store 生命周期基础探针](workitems/SPIKE-runtime-artifact-store-lifecycle-foundations.md) | ACCEPTED | 双 store inventory、跨 store/live 引用图、中断 characterization 与安全后续边界已正式验收；未修改生产实现 |
 | [Artifact lifecycle 只读 inventory](workitems/FEATURE-runtime-artifact-lifecycle-inventory.md) | ACCEPTED | management-auth、redacted、cross-store/live 的只读容量、引用分类与 blocked reason 已正式验收；无 cleanup mutation |
 | [Published store 中断写入恢复](workitems/BUG-runtime-published-store-interrupted-write-recovery.md) | ACCEPTED | 新 staging/temp 带 ownership evidence，只恢复可证明 owned 的中断写入；legacy unknown 保留，已独立正式验收 |

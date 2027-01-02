@@ -101,10 +101,16 @@ public class SubtotalStep implements DataSetResultStep {
         return count;
     }
 
+    private record Measure(String operation, boolean negated) {
+        Measure(String operation) {
+            this(operation, false);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private void appendSubtotals(ModelResultContext ctx, DbQueryRequestDef request) {
         List<String> dimensions = new ArrayList<>();
-        Map<String, String> measures = new LinkedHashMap<>();
+        Map<String, Measure> measures = new LinkedHashMap<>();
         var query = ctx.getQuery();
         if (query != null && query.getSelect() != null) {
             // Use the actual SQL projection, including model defaults and explicit overrides.
@@ -118,10 +124,13 @@ public class SubtotalStep implements DataSetResultStep {
             for (var column : query.getSelect().getColumns()) {
                 DbAggregation agg = TotalDataAggregatePlanFactory.projectionAggregation(column);
                 if (agg != DbAggregation.NONE && agg != DbAggregation.WINDOW) {
-                    measures.put(column.getAlias(), agg.name());
+                    boolean negated = column instanceof CalculatedDbColumn calc && calc.hasAggregate()
+                            && calc.getSqlFragment().getTotalExpression() != null
+                            && calc.getSqlFragment().getTotalExpression().isNegatedProjection();
+                    measures.put(column.getAlias(), new Measure(agg.name(), negated));
                 } else if (column instanceof CalculatedDbColumn calc && calc.hasAggregate() && !calc.hasWindow()) {
                     // A composite metric can use totalData but cannot be summed across result rows.
-                    measures.put(column.getAlias(), "CUSTOM");
+                    measures.put(column.getAlias(), new Measure("CUSTOM"));
                 }
             }
             // Keep the first requested dimension even when SELECT is ordered differently.
@@ -143,11 +152,11 @@ public class SubtotalStep implements DataSetResultStep {
             // Non-JDBC result providers may only supply the request metadata.
             for (GroupRequestDef group : request.getGroupBy()) {
                 if (group.getAgg() == null || group.getAgg().isBlank()) dimensions.add(group.getField());
-                else measures.put(group.getField(), group.getAgg().toUpperCase(Locale.ROOT));
+                else measures.put(group.getField(), new Measure(group.getAgg().toUpperCase(Locale.ROOT)));
             }
             if (ctx.getParsedInlineExpressions() != null && ctx.getParsedInlineExpressions().getColumnAggregations() != null) {
                 ctx.getParsedInlineExpressions().getColumnAggregations().forEach((name, agg) ->
-                        measures.putIfAbsent(name, agg.toUpperCase(Locale.ROOT)));
+                        measures.putIfAbsent(name, new Measure(agg.toUpperCase(Locale.ROOT))));
                 dimensions.removeAll(measures.keySet());
             }
         }
@@ -192,19 +201,24 @@ public class SubtotalStep implements DataSetResultStep {
         ctx.getPagingResult().setItems(result);
     }
 
-    private Map<String, Object> buildAggregateRow(List<Map<String, Object>> rows, Map<String, String> measures,
+    private Map<String, Object> buildAggregateRow(List<Map<String, Object>> rows, Map<String, Measure> measures,
                                                    SubtotalAverages averages, Map<?, ?> totals, String rowType) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put(ROW_TYPE_FIELD, rowType);
-        measures.forEach((field, agg) -> {
+        measures.forEach((field, measure) -> {
             // Explicit null is authoritative too, e.g. AVG over entirely null inputs.
             Object value = totals != null && totals.containsKey(field) ? totals.get(field)
-                    : switch (agg) {
+                    : switch (measure.operation()) {
                         case "SUM", "COUNT" -> sumValues(rows, field);
-                        case "MIN" -> extremum(rows, field, false);
-                        case "MAX", "PK" -> extremum(rows, field, true);
-                        case "AVG" -> rows.size() == 1 ? rows.get(0).get(field)
-                                : averages == null ? null : averages.average(rows, field);
+                        // Display rows are already signed, so -MAX(x) merges as MIN(-x).
+                        case "MIN" -> extremum(rows, field, measure.negated());
+                        case "MAX", "PK" -> extremum(rows, field, !measure.negated());
+                        case "AVG" -> {
+                            if (rows.size() == 1) yield rows.get(0).get(field);
+                            // Hidden SUM/COUNT states are for the argument before the outer sign.
+                            BigDecimal avg = averages == null ? null : averages.average(rows, field);
+                            yield avg != null && measure.negated() ? avg.negate() : avg;
+                        }
                         // DISTINCT counts and composite formulas are not additive.
                         default -> rows.size() == 1 ? rows.get(0).get(field) : null;
                     };
