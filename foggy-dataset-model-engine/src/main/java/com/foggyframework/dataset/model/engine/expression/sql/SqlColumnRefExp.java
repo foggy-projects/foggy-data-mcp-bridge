@@ -1,6 +1,7 @@
 package com.foggyframework.dataset.model.engine.expression.sql;
 
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
+import com.foggyframework.dataset.model.engine.expression.ExpressionBindingException;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
@@ -62,13 +63,11 @@ public class SqlColumnRefExp extends AbstractExp<String> {
                 && column instanceof CalculatedDbColumn calcColumn
                 && calcColumn.hasAggregate()) {
             DbQueryColumn modelColumn = ctx.tryResolveModelColumn(value);
-            if (modelColumn != null) {
-                column = modelColumn;
-                if (log.isDebugEnabled()) {
-                    log.debug("SqlColumnRefExp.evalValue: aggregate argument '{}' resolved to model column to avoid nested aggregate alias",
-                            value);
-                }
+            if (modelColumn == null) {
+                throw new ExpressionBindingException("ILLEGAL_DOUBLE_AGGREGATION", "'" + value
+                        + "' is already aggregated at this stage.");
             }
+            column = modelColumn;
         }
         if (log.isDebugEnabled()) {
             log.debug("SqlColumnRefExp.evalValue: resolved column type={}", column.getClass().getName());

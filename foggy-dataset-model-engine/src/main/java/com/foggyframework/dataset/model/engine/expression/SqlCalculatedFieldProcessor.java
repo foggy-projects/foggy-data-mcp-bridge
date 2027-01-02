@@ -177,12 +177,15 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
 
         try {
             Exp compiledExp = fieldDef.getCompiledExp();
-            if (analysis.hasCalculate()) CalculateExpressionAnalyzer.validate(compiledExp);
 
             boolean windowClause = fieldDef.getPartitionBy() != null || fieldDef.getWindowOrderBy() != null
                     || StringUtils.isNotEmpty(fieldDef.getWindowFrame());
             boolean directWindow = windowClause && WindowExpressionLowering.windowCall(compiledExp);
             int dependencyDepth = dependencyDepth(analysis);
+            // A stage reference reads a materialized symbol. Only inline expansion at the
+            // same stage can introduce an additional CALCULATE or an unguarded denominator.
+            var calculateValue = CalculateExpressionAnalyzer.validateBound(compiledExp,
+                    windowClause || dependencyDepth > 0 ? Map.of() : context.getCalculatedColumns());
             if (windowClause) {
                 if (!dialect.supportsWindowFunctions() || !dialect.supportsCte()) {
                     String reason = !dialect.supportsWindowFunctions()
@@ -270,6 +273,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             sqlFragment = CalculatedFieldService.applyEmptyDefault(sqlFragment, fieldDef);
             if (inputs != null) sqlFragment.setScalarInputs(List.copyOf(inputs));
             sqlFragment.setSourcePath(sourcePath(fieldDef));
+            sqlFragment.setCalculateValue(calculateValue);
 
             // 3. 创建 CalculatedJdbcColumn
             String caption = StringUtils.isNotEmpty(fieldDef.getCaption()) ? fieldDef.getCaption() : fieldDef.getName();
@@ -313,6 +317,9 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             QueryCalculationException typed = QueryCalculationException.find(e);
             if (typed != null) throw typed;
             for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ExpressionBindingException binding) {
+                    throw binding.at(fieldDef.getName(), sourcePath(fieldDef));
+                }
                 if (cause instanceof com.foggyframework.dataset.db.dialect.DateDifferenceSql.InvalidCall invalid) {
                     var base = diagnostic(fieldDef, invalid.getCode(), invalid.getMessage(),
                             "Use DATEDIFF(end, start) or TIMESTAMPDIFF(unit, start, end) with a supported literal unit and datasource dialect.");

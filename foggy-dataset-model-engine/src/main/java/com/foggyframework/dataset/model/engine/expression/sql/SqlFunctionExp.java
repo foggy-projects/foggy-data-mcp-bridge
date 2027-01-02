@@ -1,6 +1,7 @@
 package com.foggyframework.dataset.model.engine.expression.sql;
 
 import com.foggyframework.dataset.model.engine.expression.AllowedFunctions;
+import com.foggyframework.dataset.model.engine.expression.ExpressionBindingException;
 import com.foggyframework.dataset.model.engine.expression.SqlExpContext;
 import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
@@ -61,6 +62,9 @@ public class SqlFunctionExp extends AbstractExp<String> {
         List<SqlFragment> argFragments = new ArrayList<>(args.size());
         boolean aggregateFunction = AllowedFunctions.isAggregateFunction(upper);
         if (aggregateFunction && ctx != null) {
+            if (ctx.isInsideAggregateFunctionArgument()) {
+                throw new ExpressionBindingException("ILLEGAL_DOUBLE_AGGREGATION", "Nested aggregate " + upper);
+            }
             ctx.enterAggregateFunctionArgument();
         }
         try {

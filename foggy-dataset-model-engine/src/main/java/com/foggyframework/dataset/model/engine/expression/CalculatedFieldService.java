@@ -333,7 +333,7 @@ public final class CalculatedFieldService {
 
         try {
             Exp compiledExp = compiledExpression(fieldDef);
-            CalculateExpressionAnalyzer.validate(compiledExp);
+            var calculateValue = CalculateExpressionAnalyzer.validateBound(compiledExp, context.getCalculatedColumns());
 
             // 2. 执行表达式得到 SQL 片段
             SqlFragment sqlFragment = evaluateExpression(compiledExp, context, appCtx);
@@ -356,6 +356,7 @@ public final class CalculatedFieldService {
                 sqlFragment.setAggregationType(fieldDef.getDefaultAggregation());
             }
             sqlFragment = applyEmptyDefault(sqlFragment, fieldDef);
+            sqlFragment.setCalculateValue(calculateValue);
 
             // 3. 创建 CalculatedJdbcColumn
             String caption = StringUtils.isNotEmpty(fieldDef.getCaption()) ? fieldDef.getCaption() : fieldDef.getName();
