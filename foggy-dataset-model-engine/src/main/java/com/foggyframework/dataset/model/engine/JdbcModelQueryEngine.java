@@ -40,7 +40,7 @@ import com.foggyframework.dataset.model.engine.postagg.PostAggregateRatioToTotal
 import com.foggyframework.dataset.model.engine.query.JdbcQuery;
 import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
-import com.foggyframework.dataset.model.engine.formula.ProjectionFilterValues;
+import com.foggyframework.dataset.model.engine.query.ProjectionBinding;
 import com.foggyframework.dataset.model.engine.query.OrderByFieldBindings;
 import com.foggyframework.dataset.model.engine.query.OrderByPlanner;
 import com.foggyframework.dataset.model.engine.query.SimpleSqlJdbcQueryVisitor;
@@ -463,42 +463,28 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
 
 
-        // Keep explicit lineage before GROUP BY replaces sources with aggregate expressions.
-        List<DbColumn> orderSources = new ArrayList<>(jdbcQuery.getSelect().getColumns());
+        // Bind by SELECT occurrence before GROUP BY replaces sources with aggregate expressions.
+        List<ProjectionBinding> projections = groupAggregations.select(
+                jdbcQuery.getSelect().getColumns(), queryRequest.hasGroupBy());
         if (queryRequest.hasGroupBy()) {
-            //当有分组时，我们直接在jdbcQuery加入groupBy
-            int idx=0;
-            for (DbColumn column : jdbcQuery.getSelect().getColumns()) {
-                if (column instanceof CalculatedDbColumn c) {
-                    // hasWindow=true: 窗口函数，不参与 GROUP BY
-                    if (c.hasWindow()) {
-                        AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), column.getDeclare(), column, DbAggregation.WINDOW);
-                        jdbcQuery.getSelect().getColumns().set(idx, aggColumn);
-                    }
-                    // hasAggregate=true: 表达式本身已包含聚合函数（如 SUM(totalAmount)），跳过
-                    else if (!c.hasAggregate()) {
-                        DbAggregation agg = groupAggregations.resolve(column);
-                        AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), column.getDeclare(), column, agg);
-                        if (aggColumn.getGroupByName() != null) {
-                            jdbcQuery.addGroupBy(aggColumn, column);
-                        }
-                        jdbcQuery.getSelect().getColumns().set(idx, aggColumn);
-                    }
-                } else {
-                    String declare = column.getDeclare(systemBundlesContext.getApplicationContext(),
-                            jdbcQueryModel.getAlias(column.getQueryObject()), jdbcQueryModel.getDialect());
-                    AggregationDbColumn aggColumn = buildAggColumn1(column.getQueryObject(), declare, column, groupAggregations.resolve(column));
-                    jdbcQuery.addGroupBy(aggColumn, column);
-
-                    //需要覆盖select列，确保会自动补上聚合函数
-                    jdbcQuery.getSelect().getColumns().set(idx, aggColumn);
+            for (int idx = 0; idx < projections.size(); idx++) {
+                ProjectionBinding projection = projections.get(idx);
+                DbColumn column = projection.column();
+                boolean calculated = column instanceof CalculatedDbColumn;
+                if (projection.alreadyAggregated() && !projection.window()) continue;
+                String declare = calculated ? column.getDeclare()
+                        : column.getDeclare(systemBundlesContext.getApplicationContext(),
+                                jdbcQueryModel.getAlias(column.getQueryObject()), jdbcQueryModel.getDialect());
+                DbAggregation op = projection.window() ? DbAggregation.WINDOW : projection.operation();
+                AggregationDbColumn output = buildAggColumn1(column.getQueryObject(), declare, column, op);
+                // JdbcGroupBy also tracks ordinary measures. Calculated scalars enter only as keys.
+                if (!calculated || projection.stage() == ProjectionBinding.Stage.GROUP_KEY) {
+                    jdbcQuery.addGroupBy(output, column);
                 }
-
-                idx++;
+                jdbcQuery.getSelect().getColumns().set(idx, output);
             }
-
         }
-        planOrderBy(jdbcQuery, queryRequest, orderSources);
+        planOrderBy(jdbcQuery, queryRequest, projections);
 
 
         // 4.生成明细查询语句
@@ -1579,7 +1565,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     private DbColumn windowDependencyProjection(SystemBundlesContext systemBundlesContext,
                                                 DbQueryColumn reference) {
-        DbAggregation aggregation = groupAggregations.resolve(reference);
+        DbAggregation aggregation = groupAggregations.projection(reference).operation();
         if (aggregation == null
                 || aggregation == DbAggregation.NONE
                 || aggregation == DbAggregation.WINDOW) {
@@ -1969,10 +1955,11 @@ public class JdbcModelQueryEngine implements QueryEngine {
 
     /** Apply the same model aggregation to selected values and explicit HAVING predicates. @since 9.5.5 */
     private DbColumn buildModelMeasureHavingColumn(DbColumn measureColumn, String alias) {
+        ProjectionBinding binding = groupAggregations.projection(measureColumn);
         String declare = measureColumn.getDeclare(null, alias, jdbcQueryModel.getDialect());
         AggregationDbColumn aggregateColumn = buildAggColumn1(
-                measureColumn.getQueryObject(), declare, measureColumn, groupAggregations.resolve(measureColumn));
-        DbColumnType outputType = ProjectionFilterValues.typeOf(aggregateColumn);
+                measureColumn.getQueryObject(), declare, measureColumn, binding.operation());
+        DbColumnType outputType = binding.outputType();
         return new AggregationDbColumn(
                 aggregateColumn.getQueryObject(),
                 aggregateColumn.getAlias(),
@@ -2575,18 +2562,7 @@ public class JdbcModelQueryEngine implements QueryEngine {
     }
 
     private boolean isModelMeasureColumn(DbColumn column) {
-        if (column == null || groupAggregations.isGroupKey(column)) {
-            return false;
-        }
-        if (column instanceof CalculatedDbColumn calculated && (calculated.hasAggregate() || calculated.hasWindow())) {
-            return false;
-        }
-        if (groupAggregations.override(column) != null) return true;
-        if (!column.isMeasure()) return false;
-        DbAggregation aggregation = column.getAggregation();
-        return aggregation != null
-                && aggregation != DbAggregation.NONE
-                && aggregation != DbAggregation.WINDOW;
+        return column != null && groupAggregations.projection(column).modelMeasureCondition();
     }
 
 
@@ -2904,10 +2880,10 @@ public class JdbcModelQueryEngine implements QueryEngine {
     }
 
     /** Resolve every order against one request-local projection binding and precedence policy. */
-    private void planOrderBy(JdbcQuery query, DbQueryRequestDef request, List<DbColumn> sources) {
+    private void planOrderBy(JdbcQuery query, DbQueryRequestDef request, List<ProjectionBinding> projections) {
         OrderByPlanner.Mode mode = request.hasGroupBy() ? OrderByPlanner.Mode.GROUPED
                 : query.getSelect().isDistinct() ? OrderByPlanner.Mode.DISTINCT : OrderByPlanner.Mode.DETAIL;
-        OrderByFieldBindings bindings = new OrderByFieldBindings(sources, query.getSelect().getColumns());
+        OrderByFieldBindings bindings = OrderByFieldBindings.forSelect(projections, query.getSelect().getColumns());
         OrderByPlanner planner = new OrderByPlanner(mode, bindings);
         List<DbQueryOrderColumnImpl> inherited = query.getOrder() == null
                 ? List.of() : new ArrayList<>(query.getOrder().getOrders());

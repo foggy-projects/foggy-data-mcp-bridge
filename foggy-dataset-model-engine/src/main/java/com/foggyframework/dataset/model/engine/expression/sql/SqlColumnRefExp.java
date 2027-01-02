@@ -5,6 +5,7 @@ import com.foggyframework.dataset.model.engine.expression.SqlFragment;
 import com.foggyframework.dataset.model.engine.expression.BoundSqlExpression;
 import com.foggyframework.dataset.model.engine.expression.TotalExpressionNode;
 import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
+import com.foggyframework.dataset.model.engine.query.ProjectionBinding;
 import com.foggyframework.dataset.model.engine.total.TotalDataSqlDialect;
 import com.foggyframework.dataset.model.spi.DbAggregation;
 import com.foggyframework.dataset.model.spi.DbQueryColumn;
@@ -12,8 +13,6 @@ import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.exp.AbstractExp;
 import com.foggyframework.fsscript.parser.spi.ExpEvaluator;
 import lombok.extern.slf4j.Slf4j;
-
-import java.util.Locale;
 
 /**
  * SQL 列引用表达式
@@ -87,15 +86,18 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         String aggregateSourceDeclare = sqlDeclare;
         // Validate the actual AST reference. SUM(x) consumes row values, but SUM(x)/y
         // cannot read an arbitrary row's y, even when totalData is disabled.
-        if (ctx.isAggregateExpression() && !ctx.isInsideAggregateFunctionArgument()
-                && column.isMeasure() && !(column instanceof CalculatedDbColumn calc && calc.hasAggregate())
-                && !ctx.getGroupAggregations().isGroupKey(column)
-                && ctx.getGroupAggregations().override(column) == null) {
-            throw new IllegalArgumentException("UNAGGREGATED_MEASURE: '" + value
-                    + "' requires an aggregate function or an explicit groupBy operation.");
+        DbAggregation groupedAggregation = null;
+        if (!ctx.isInsideAggregateFunctionArgument()
+                && (ctx.isAggregateMeasureReferences() || ctx.isAggregateExpression())) {
+            ProjectionBinding binding = ctx.getGroupAggregations().projection(column);
+            if (ctx.isAggregateExpression() && column.isMeasure() && !binding.alreadyAggregated()
+                    && !binding.explicitKey() && binding.override() == null) {
+                throw new IllegalArgumentException("UNAGGREGATED_MEASURE: '" + value
+                        + "' requires an aggregate function or an explicit groupBy operation.");
+            }
+            if (ctx.isAggregateMeasureReferences()) groupedAggregation = binding.formulaOperation();
         }
-        DbAggregation groupedAggregation = resolveGroupedAggregation(ctx, column);
-        if (groupedAggregation != null && !ctx.isInsideAggregateFunctionArgument()) {
+        if (groupedAggregation != null) {
             if (groupedAggregation == DbAggregation.AVG) {
                 aggregateSourceDeclare = TotalDataSqlDialect.averageInput(ctx.getDialect(), sqlDeclare, column.getType());
             }
@@ -107,7 +109,7 @@ public class SqlColumnRefExp extends AbstractExp<String> {
 
         // 构建 SqlFragment
         SqlFragment fragment = SqlFragment.ofColumn(column, sqlDeclare);
-        if (groupedAggregation != null && !ctx.isInsideAggregateFunctionArgument()) {
+        if (groupedAggregation != null) {
             fragment.setHasAggregate(true);
             fragment.setAggregationType(groupedAggregation.name());
             // The groupBy COUNT override counts rows, even when the source column is nullable.
@@ -130,45 +132,6 @@ public class SqlColumnRefExp extends AbstractExp<String> {
         }
 
         return fragment;
-    }
-
-    private DbAggregation resolveGroupedAggregation(SqlExpContext ctx, DbQueryColumn column) {
-        if (!ctx.isAggregateMeasureReferences() || ctx.getGroupAggregations().isGroupKey(column)) {
-            return null;
-        }
-        if (column instanceof CalculatedDbColumn calcColumn) {
-            if (calcColumn.hasWindow()) {
-                return null;
-            }
-            if (calcColumn.hasAggregate()) {
-                return null;
-            }
-            DbAggregation override = ctx.getGroupAggregations().override(column);
-            if (override != null) return override;
-            DbAggregation declared = parseAggregation(calcColumn.getAggregationType());
-            if (declared != null) return declared;
-            return calcColumn.isMeasure() ? calcColumn.getAggregation() : null;
-        }
-        DbAggregation override = ctx.getGroupAggregations().override(column);
-        if (override != null) return override;
-        if (column.isMeasure()
-                && column.getAggregation() != null
-                && column.getAggregation() != DbAggregation.NONE) {
-            return column.getAggregation();
-        }
-        return null;
-    }
-
-    private DbAggregation parseAggregation(String aggregationType) {
-        if (aggregationType == null || aggregationType.isBlank()) {
-            return null;
-        }
-        try {
-            DbAggregation aggregation = DbAggregation.valueOf(aggregationType.toUpperCase(Locale.ROOT));
-            return aggregation == DbAggregation.NONE || aggregation == DbAggregation.WINDOW ? null : aggregation;
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
     }
 
     private String buildAggregateSql(SqlExpContext ctx, DbAggregation aggregation, String sqlDeclare) {

@@ -15,12 +15,15 @@ public final class ProjectionFilterValues {
     private ProjectionFilterValues() {}
 
     public static DbColumnType typeOf(DbColumn column) {
-        DbAggregation aggregation = column.getAggregation();
+        return typeOf(column.getType(), column.getAggregation());
+    }
+
+    public static DbColumnType typeOf(DbColumnType input, DbAggregation aggregation) {
         if (aggregation == DbAggregation.COUNT || aggregation == DbAggregation.COUNT_DISTINCT) {
             return DbColumnType.BIGINT;
         }
         if (aggregation == DbAggregation.AVG || aggregation == DbAggregation.SUM) return DbColumnType.NUMBER;
-        return column.getType();
+        return input;
     }
 
     static boolean isNumeric(DbColumnType type) {

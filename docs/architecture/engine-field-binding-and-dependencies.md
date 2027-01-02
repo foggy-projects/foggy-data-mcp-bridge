@@ -65,8 +65,21 @@ Viewer 从 `MemberBindingService` 获取当前完整维度路径及真实 id/cap
 未指定操作时仍可继承模型默认值。纯改名沿直接引用查找同一决定，算术式和窗口参数不会继承输出名的操作。
 Pivot 的主查询和辅助汇总通过 `MetricAdditivityAnalyzer` 显式指定指标操作。
 
+`GroupAggregations` 在编译公式前读取请求意图。`ProjectionBinding` 再按每次引用或选择绑定列、
+直接来源和本次操作。两个投影即使指向同一个模型列，也有各自的操作和输出名。绑定仅在请求内使用，
+不写回共享模型列。明细选择保留行值，分组选择区分实际键、待聚合列、已聚合公式和窗口。
+ORDER BY 沿已选投影与生成列的位置关系追踪别名，内部引用不因此获得对外输出名。
+
+例如 `orderPieces` 默认取 MAX，选择 `orderPieces AS n` 时，若在原名上指定 SUM，直接改名
+继承 SUM。若只在 n 上指定 SUM，公式和 HAVING 中的原名仍取 MAX。另选同源的 m 时，m 的操作
+不受 n 影响。聚合参数内外按各自出现的位置绑定，COUNT 行数和 COUNT(列) 的非空计数仍有区别。
+
 内联表达式替换投影前先检查输出名冲突。聚合参数内的列引用取行值。聚合表达式在参数外引用度量时，
 该度量必须有明确的分组键或聚合操作。过滤值按投影结果类型转换，例如整数列的均值可以使用小数阈值。
+
+`CteProjectionNames.outputOf` 返回前一阶段的输出名。对于 `DbQueryColumn`，非空 name 优先。
+其余情况优先取非空 alias，再回落到 name。阶段计划记录原名，SQL 渲染时由方言加引号。
+公开入口 `JdbcModelQueryEngine.getCteProjectionAlias` 继续委托给该方法。
 
 明细查询同时选择窗口和 `distinct` 时，`QueryStagePlanner` 将去重放在最终投影。
 窗口读取完整的明细，结果过滤在窗口计算后执行，隐藏依赖不参与去重。分页前的结果用于计数。

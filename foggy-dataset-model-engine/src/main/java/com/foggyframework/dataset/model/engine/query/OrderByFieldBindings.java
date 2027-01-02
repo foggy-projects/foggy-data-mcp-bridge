@@ -19,18 +19,35 @@ public final class OrderByFieldBindings {
     private record Projection(DbColumn source, DbColumn output) {}
     private final Map<String, Projection> names = new HashMap<>();
 
+    public static OrderByFieldBindings forSelect(List<ProjectionBinding> bindings, List<DbColumn> outputs) {
+        checkSize(bindings, outputs);
+        var result = new OrderByFieldBindings();
+        for (int i = 0; i < bindings.size(); i++) {
+            ProjectionBinding binding = bindings.get(i);
+            if (!binding.selected()) throw new IllegalArgumentException("ORDER BY requires a selected projection");
+            result.register(binding.column(), outputs.get(i));
+        }
+        return result;
+    }
+
+    private OrderByFieldBindings() {}
+
     public OrderByFieldBindings(List<DbColumn> sources, List<DbColumn> outputs) {
+        checkSize(sources, outputs);
+        for (int i = 0; i < sources.size(); i++) register(sources.get(i), outputs.get(i));
+    }
+
+    private static void checkSize(List<?> sources, List<DbColumn> outputs) {
         if (sources.size() != outputs.size()) {
             throw new IllegalArgumentException("ORDER BY projection lineage size mismatch");
         }
-        for (int i = 0; i < sources.size(); i++) {
-            DbColumn source = sources.get(i);
-            DbColumn output = outputs.get(i);
-            projections.putIfAbsent(expressionIdentity(source), output);
-            projections.putIfAbsent(expressionIdentity(output), output);
-            registerName(source.getName(), source, output);
-            registerName(source.getAlias(), source, output);
-        }
+    }
+
+    private void register(DbColumn source, DbColumn output) {
+        projections.putIfAbsent(expressionIdentity(source), output);
+        projections.putIfAbsent(expressionIdentity(output), output);
+        registerName(source.getName(), source, output);
+        registerName(source.getAlias(), source, output);
     }
 
     private void registerName(String name, DbColumn source, DbColumn output) {

@@ -7,6 +7,7 @@ import com.foggyframework.dataset.model.def.query.request.CalculatedFieldDef;
 import com.foggyframework.dataset.model.def.query.request.WindowOrderDef;
 import com.foggyframework.dataset.model.engine.query.CteProjectionNames;
 import com.foggyframework.dataset.model.engine.query.GroupAggregations;
+import com.foggyframework.dataset.model.engine.query.ProjectionBinding;
 import com.foggyframework.dataset.model.spi.*;
 import com.foggyframework.dataset.model.spi.support.CalculatedDbColumn;
 import com.foggyframework.fsscript.parser.spi.Exp;
@@ -248,7 +249,7 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
             } else if (fieldDef.getOrigin() == CalculatedFieldDef.Origin.PLAIN_ALIAS
                     && sqlFragment.getDirectColumn() != null && !resultStage && !sqlFragment.isHasAggregate()) {
                 // A projection rename retains the model operation for grouped rows and detail totals.
-                column.setAggregation(groupAggregations.isGroupKey(column)
+                column.setAggregation(groupAggregations.projection(column).explicitKey()
                         ? DbAggregation.NONE : sqlFragment.getDirectColumn().getAggregation());
             }
 
@@ -567,22 +568,15 @@ public class SqlCalculatedFieldProcessor implements CalculatedFieldProcessor {
         boolean baseAggregateMeasureRef = false;
         for (String ref : analysis.columns()) {
             DbQueryColumn column = context.tryResolveColumn(ref);
-            if (groupAggregations.isGroupKey(column)) continue;
+            if (column == null) continue;
+            ProjectionBinding binding = groupAggregations.projection(column);
+            if (binding.explicitKey()) continue;
             // Explicit groupBy operations apply to properties and direct aliases too.
             // SqlColumnRefExp suppresses the lift inside each aggregate argument.
-            if (column != null && groupAggregations.override(column) != null) return true;
+            if (binding.override() != null) return true;
             if (fieldDef.getAgg() != null) continue;
-            if (column instanceof CalculatedDbColumn calcColumn
-                    && !calcColumn.hasWindow()
-                    && calcColumn.getAggregationType() != null) {
-                return true;
-            }
-            if (column != null
-                    && column.isMeasure()
-                    && column.getAggregation() != null
-                    && column.getAggregation() != DbAggregation.NONE) {
-                baseAggregateMeasureRef = true;
-            }
+            if (binding.hasDeclaredOperation()) return true;
+            if (binding.modelMeasure()) baseAggregateMeasureRef = true;
         }
         return baseAggregateMeasureRef && !analysis.hasAggregate();
     }
