@@ -47,21 +47,31 @@ class ResultFilterTypeConsistencyTest extends EcommerceTestSupport {
         return service.queryModel("RowFormulaMeasurementQuery", r, "execute", SemanticRequestContext.empty());
     }
 
+    private static SemanticQueryRequest previous(String input, boolean visible, String op, Object value) {
+        var r = query("LAG(" + input + ")", visible, op, value);
+        if ("label".equals(input)) {
+            r.setCalculatedFields(List.of(new CalculatedFieldDef("label", "COALESCE(NULL,warehouse)"),
+                    r.getCalculatedFields().get(0)));
+        }
+        return r;
+    }
+
     private void reject(SemanticQueryRequest r, String code) {
         var error = assertThrows(RuntimeException.class, () -> execute(r));
         assertTrue(error.getMessage().contains(supportsWindowFunctions() ? code
                 : "WINDOW_RESULT_STAGE_WINDOW_FUNCTION_UNSUPPORTED"), error::getMessage);
     }
 
-    private void check(SemanticQueryRequest r, Integer... ids) {
+    private SemanticQueryResponse check(SemanticQueryRequest r, Integer... ids) {
         if (!supportsWindowFunctions()) {
             reject(r, "WINDOW_RESULT_STAGE_WINDOW_FUNCTION_UNSUPPORTED");
-            return;
+            return null;
         }
         var result = execute(r);
         assertEquals((long) ids.length, result.getTotal());
         assertEquals(List.of(ids), result.getItems().stream().map(row -> ((Number) row.get("id")).intValue()).toList());
         if (!r.getColumns().contains("w")) result.getItems().forEach(row -> assertFalse(row.containsKey("w")));
+        return result;
     }
 
     @ParameterizedTest @ValueSource(strings = {"LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE"})
@@ -104,5 +114,56 @@ class ResultFilterTypeConsistencyTest extends EcommerceTestSupport {
             if ("LAG(id)".equals(expression)) check(query(expression, true, ">", value), 3, 4);
             else check(query(expression, false, ">", value), 2, 3, 4);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COALESCE(NULL,warehouse)", "NULLIF(warehouse,'Z')",
+            "IF(id<1,NULL,warehouse)", "label", "COALESCE(NULL,NULLIF(warehouse,'Z'))"})
+    void wrappedTextAndDirectColumnAgreeForVisibleAndHiddenWindows(String input) {
+        for (boolean visible : List.of(true, false)) {
+            reject(previous(input, visible, ">", 1), "POST_AGGREGATE_SLICE_TYPE_MISMATCH");
+            var valid = check(previous(input, visible, ">", "1"), 2, 3, 4);
+            if (valid != null) {
+                var direct = execute(previous("warehouse", visible, ">", "1"));
+                assertEquals(direct.getItems(), valid.getItems());
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"in", "not in", "[]", "[)", "(]", "()"})
+    void aliasKeepsTextTypeForEveryMemberAndBound(String op) {
+        reject(previous("label", true, op, List.of("A", 2)), "POST_AGGREGATE_SLICE_TYPE_MISMATCH");
+        reject(previous("label", false, op, List.of(1, "B")), "POST_AGGREGATE_SLICE_TYPE_MISMATCH");
+    }
+
+    @Test void namedTextMembershipRangeAndNullTestsPreserveRows() {
+        check(previous("label", true, "in", List.of("A")), 2, 3);
+        check(previous("label", false, "[)", List.of("A", "B")), 2, 3);
+        check(previous("label", false, "is null", null), 1);
+        check(previous("IF(id>0,NULL,warehouse)", true, "is null", null), 1, 2, 3, 4);
+        reject(previous("IF(id>0,NULL,warehouse)", true, ">", 1), "POST_AGGREGATE_SLICE_TYPE_MISMATCH");
+        reject(previous("label", true, "in", java.util.Arrays.asList("A", null)),
+                "POST_AGGREGATE_SLICE_VALUE_INVALID");
+        for (Object v : List.of(1, "1")) check(previous("COALESCE(NULL,id)", false, ">", v), 3, 4);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"COALESCE(NULL,warehouse)", "NULLIF(warehouse,'Z')"})
+    void scalarFilteredAfterAWindowUsesItsOwnType(String input) {
+        for (Object v : List.of(1, "1")) {
+            var r = query("ROW_NUMBER()", true, ">", v);
+            var window = r.getCalculatedFields().get(0);
+            window.setName("rn");
+            r.getColumns().add("rn");
+            r.setCalculatedFields(List.of(window, new CalculatedFieldDef("w", input)));
+            if (v instanceof String) check(r, 1, 2, 3, 4);
+            else reject(r, "POST_AGGREGATE_SLICE_TYPE_MISMATCH");
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {">", "in", "[]"})
+    void incompatibleBranchesCannotDelegateComparisonToTheDriver(String op) {
+        Object value = ">".equals(op) ? 1 : List.of(1, 2);
+        reject(previous("IF(id>0,warehouse,id)", false, op, value),
+                "POST_AGGREGATE_SLICE_TYPE_UNKNOWN");
     }
 }

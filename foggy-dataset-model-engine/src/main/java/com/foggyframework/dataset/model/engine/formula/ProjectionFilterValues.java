@@ -32,6 +32,12 @@ public final class ProjectionFilterValues {
     }
 
     public static Object bind(FDialect dialect, DbColumnType type, String field, String op, Object value) {
+        // IS NULL / IS NOT NULL use no bound value. Comparisons need a known
+        // output type even when the driver would accept the supplied parameter.
+        if (type == null || type == DbColumnType.UNKNOWN) {
+            throw RX.throwAUserTip("POST_AGGREGATE_SLICE_TYPE_UNKNOWN: cannot compare field '" + field
+                    + "' with " + op + ". Use an expression with a known output type.");
+        }
         // Text comparisons must not depend on a driver's implicit numeric conversion.
         // The result stage calls this for each scalar, IN member and range endpoint.
         if ((type == DbColumnType.TEXT || type == DbColumnType.STRING)
